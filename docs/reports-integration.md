@@ -12,6 +12,11 @@ en Supabase como las demás.
 - **Vendido** = `payment_status = 'paid'` **y** `status <> 'cancelled'` (igual
   que el cierre de caja, que solo suma pedidos ya pagados). Los KPIs de
   cancelados y sin pagar se reportan aparte.
+- **Montos = solo productos** (`subtotal_amount`): `salesAmount`,
+  `averageTicket`, `unpaid.amount` y `totals.amount` no incluyen el envío
+  de los delivery, que lo cobra y se lo queda el repartidor (mismo criterio
+  que el cierre de caja). En `sales/orders` cada pedido trae
+  `subtotalAmount` (lo que suma `totals.amount`) y `totalAmount` (con envío).
 - **Fechas**: `from` / `to`, formato `YYYY-MM-DD`, **hora de Bolivia**, ambas
   inclusivas, filtran por `orders.created_at`. Sin `to` = hoy; sin `from` =
   30 días hasta `to`. Máximo 366 días.

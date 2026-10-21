@@ -48,6 +48,7 @@ function isUniqueViolation(error: unknown): boolean {
  * no solo plata física: agrupa cualquier pedido confirmado pagado durante
  * la sesión. El rango opened_at..closed_at ES el "día de negocio" (el local
  * cruza medianoche, así que no hay una fecha calendario que lo represente).
+ * Los montos son solo productos: el envío de un delivery no es del negocio.
  */
 @Injectable()
 export class CashRegisterService {
@@ -152,8 +153,12 @@ export class CashRegisterService {
   /**
    * Solo lo YA pagado: un pedido tardío se vincula a la caja al aceptarse
    * (antes de cobrarse), así que sin este filtro un cash todavía impago
-   * contaría como plata ya en el cajón. Un pedido `split` reparte su
-   * `total_amount` entre las dos patas (`split_cash_amount`/
+   * contaría como plata ya en el cajón. Suma `subtotal_amount` (solo
+   * productos), nunca `total_amount`: el envío de un delivery lo cobra y se
+   * lo queda el repartidor, no entra al cajón ni al QR (el QR también cobra
+   * solo `subtotal_amount`, ver `QrPaymentsService.generateForOrder`). En
+   * pickup/mesa son el mismo número. Un pedido `split` reparte su
+   * `subtotal_amount` entre las dos patas (`split_cash_amount`/
    * `split_qr_amount`) en vez de contarlo entero en un solo bucket — si no,
    * el efectivo real en el cajón quedaría mal calculado cada vez que
    * alguien paga mitad y mitad.
@@ -166,12 +171,12 @@ export class CashRegisterService {
       .selectFrom('orders')
       .select([
         sql<string>`coalesce(sum(case
-          when payment_method = 'cash' then total_amount
+          when payment_method = 'cash' then subtotal_amount
           when payment_method = 'split' then split_cash_amount
           else 0
         end), 0)`.as('cash_total'),
         sql<string>`coalesce(sum(case
-          when payment_method = 'qr' then total_amount
+          when payment_method = 'qr' then subtotal_amount
           when payment_method = 'split' then split_qr_amount
           else 0
         end), 0)`.as('qr_total'),

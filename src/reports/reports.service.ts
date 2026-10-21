@@ -11,6 +11,13 @@ import { DateRange, resolveDateRange, SalesFilters } from './reports.range';
 const iso = (value: Date | string | null): string | null =>
   value ? new Date(value).toISOString() : null;
 
+/**
+ * Lo que vende el negocio es solo productos (`subtotal_amount`): el envío
+ * de un delivery lo cobra y se lo queda el repartidor, así que
+ * `total_amount` inflaría las ventas. Mismo criterio que el cierre de caja.
+ */
+const businessAmountSum = sql<string>`coalesce(sum(orders.subtotal_amount), 0)`;
+
 /** Condiciones de `orders` compartidas por todos los reportes. */
 function orderConditions(
   eb: ExpressionBuilder<Database, 'orders'>,
@@ -66,7 +73,7 @@ export class ReportsService {
         'payment_status',
         'status',
         sql<string>`count(*)`.as('orders'),
-        sql<string>`coalesce(sum(total_amount), 0)`.as('total'),
+        businessAmountSum.as('total'),
       ])
       .where((eb) => eb.and(orderConditions(eb, filters)))
       .groupBy(['channel', 'payment_method', 'delivery_type', 'payment_status', 'status'])
@@ -116,7 +123,7 @@ export class ReportsService {
       .select([
         bucket.as('bucket'),
         sql<string>`count(*)`.as('orders'),
-        sql<string>`coalesce(sum(total_amount), 0)`.as('total'),
+        businessAmountSum.as('total'),
       ])
       .where((eb) => eb.and(soldConditions(eb, filters)))
       .groupBy(bucket)
@@ -139,7 +146,7 @@ export class ReportsService {
         .selectFrom('orders')
         .select([
           sql<string>`count(*)`.as('orders'),
-          sql<string>`coalesce(sum(total_amount), 0)`.as('total'),
+          businessAmountSum.as('total'),
         ])
         .where((eb) => eb.and(orderConditions(eb, filters)))
         .executeTakeFirstOrThrow(),
@@ -177,6 +184,8 @@ export class ReportsService {
         paymentMethod: o.payment_method,
         paymentStatus: o.payment_status,
         status: o.status,
+        // `totals.amount` suma `subtotalAmount`; `totalAmount` incluye el envío (del repartidor).
+        subtotalAmount: Number(o.subtotal_amount),
         totalAmount: Number(o.total_amount),
         registerSessionId: o.register_session_id,
         createdAt: iso(o.created_at),

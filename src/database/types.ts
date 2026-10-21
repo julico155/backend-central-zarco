@@ -108,7 +108,7 @@ export interface OrdersTable {
   cash_confirmed_at: Timestamp | null;
   /** Solo con payment_method='split': cuánto de la cuenta va en efectivo. */
   split_cash_amount: string | null;
-  /** Solo con payment_method='split': cuánto va por QR — split_cash_amount + split_qr_amount = total_amount, siempre. */
+  /** Solo con payment_method='split': cuánto va por QR — split_cash_amount + split_qr_amount = subtotal_amount (el envío de un delivery lo cobra el repartidor). */
   split_qr_amount: string | null;
   /** Confirmación de la pata efectivo de un split — separado de cash_confirmed_at, que es solo para payment_method='cash' puro. */
   split_cash_confirmed_at: Timestamp | null;

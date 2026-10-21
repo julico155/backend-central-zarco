@@ -254,6 +254,10 @@ cierre trae, todo ya calculado por el backend (nunca lo calcules vos):
   que alguien haga `cash/confirm` — si se cierra la caja mientras sigue
   `unpaid`, ese pedido simplemente no entra en el total, no se pierde ni
   queda mal contado.
+- Todos estos montos son **solo productos** (`subtotalAmount`), nunca
+  `totalAmount`: el envío de un delivery lo cobra y se lo queda el
+  repartidor, no entra al cajón ni al QR. En pickup/mesa no hay diferencia
+  (`subtotalAmount` = `totalAmount`).
 
 Estos números quedan **congelados en el momento del cierre** — no se
 recalculan después aunque algo cambie más tarde. `GET /cash-register/sessions/:id`
@@ -350,9 +354,13 @@ diferencia de caja al cerrar la noche:
 
 ```
 POST /orders/:id/split-payment
-{ "cashAmount": 20, "qrAmount": 30 }   // tienen que sumar EXACTO totalAmount, o 400
+{ "cashAmount": 20, "qrAmount": 30 }   // tienen que sumar EXACTO subtotalAmount, o 400
 → 201 OrderResponse (paymentMethod pasa a "split")
 ```
+
+Las dos patas suman **los productos** (`subtotalAmount`), no `totalAmount`:
+en un delivery el envío queda afuera, lo cobra el repartidor (igual que con
+un pedido 100% QR). En pickup/mesa son el mismo número.
 
 Solo funciona mientras el pedido sigue `unpaid` — no se puede convertir a
 split un pedido que ya tiene un pago en curso o confirmado por otro método

@@ -1163,9 +1163,12 @@ export class OrdersService {
   /**
    * POST /orders/:id/split-payment — arma un pago dividido (efectivo + QR)
    * ANTES de confirmar ninguna de las dos patas. Los dos montos los declara
-   * el cajero por separado y tienen que sumar EXACTO el total del pedido —
-   * nunca se calcula un monto a partir del otro, para que un error de
-   * tipeo salte acá y no como una diferencia de caja al cerrar la noche.
+   * el cajero por separado y tienen que sumar EXACTO los productos del
+   * pedido (`subtotal_amount`) — nunca se calcula un monto a partir del
+   * otro, para que un error de tipeo salte acá y no como una diferencia de
+   * caja al cerrar la noche. El envío de un delivery queda afuera: lo cobra
+   * el repartidor, igual que con un pedido 100% QR. En pickup/mesa
+   * `subtotal_amount` = `total_amount`.
    * Solo mientras el pedido sigue `unpaid`: no se puede convertir a split
    * un pedido que ya tiene una pata cobrada por otro método.
    */
@@ -1187,11 +1190,13 @@ export class OrdersService {
         'El pedido ya tiene un pago en curso o confirmado — no se puede dividir ahora.',
       );
     }
-    const total = Number(order.total_amount);
+    const productsAmount = Number(order.subtotal_amount);
     const sum = Math.round((cashAmount + qrAmount) * 100) / 100;
-    if (sum !== Math.round(total * 100) / 100) {
+    if (sum !== Math.round(productsAmount * 100) / 100) {
+      const deliveryNote =
+        order.delivery_type === 'delivery' ? ' El envío no entra: lo cobra el repartidor.' : '';
       throw new ValidationError(
-        `Efectivo (${cashAmount.toFixed(2)}) + QR (${qrAmount.toFixed(2)}) debe sumar exactamente el total del pedido (${total.toFixed(2)}).`,
+        `Efectivo (${cashAmount.toFixed(2)}) + QR (${qrAmount.toFixed(2)}) debe sumar exactamente los productos del pedido (${productsAmount.toFixed(2)}).${deliveryNote}`,
       );
     }
 

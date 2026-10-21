@@ -5,6 +5,7 @@ export interface KpiGroupRow {
   payment_status: string;
   status: string;
   orders: number;
+  /** Σ `subtotal_amount` (solo productos): el envío es del repartidor, no venta del negocio. */
   total: number;
 }
 
