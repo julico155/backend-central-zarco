@@ -23,6 +23,7 @@ function createService(opts: {
   trxSelectFrom?: jest.Mock;
   trxUpdateTable?: jest.Mock;
   qrPayments?: Partial<{ resolveCharge: jest.Mock; retireForReplacedOrder: jest.Mock }>;
+  settings?: Record<string, unknown>;
   orders?: Partial<{
     createOrderInTransaction: jest.Mock;
     applyLocationLocked: jest.Mock;
@@ -39,7 +40,7 @@ function createService(opts: {
     }),
   };
   const operationalSettings = {
-    getRow: jest.fn().mockResolvedValue({ business_opens_hour: 0, business_closes_hour: 23 }),
+    getRow: jest.fn().mockResolvedValue({ business_opens_hour: 0, business_closes_hour: 23, ...opts.settings }),
   };
   const cashRegister = { isOpen: jest.fn().mockResolvedValue(true) };
   const orders = {
@@ -543,5 +544,16 @@ describe('OrderReplacementService — canal web (apiClient=web)', () => {
 
     expect(orders.createOrderInTransaction).toHaveBeenCalled();
     expect(orders.applyLocationLocked).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['store closed by the admin', { manually_closed: true, closed_message: 'Cerrado' }, {}, 'closed'],
+    ['cash disabled', { cash_enabled: false }, { paymentMethod: 'cash' as const }, 'cash_disabled'],
+    ['promo mixed with items', { allow_promo_with_items: false }, { promotions: [{ promotionId: 'promo-1', quantity: 1, revision: 1 }] }, 'promo_mix_not_allowed'],
+  ])('applies the same POS rules as a new order: %s', async (_label, settings, overrides, code) => {
+    const { service, orders } = createService({ dbSelectFrom: tableRouter({}), trxSelectFrom: trxFor(), settings });
+
+    await expect(service.createReplacement({ ...dto, ...overrides }, 'idem-1', 'whatsapp-gateway', 'whatsapp')).rejects.toMatchObject({ code });
+    expect(orders.createOrderInTransaction).not.toHaveBeenCalled();
   });
 });

@@ -10,6 +10,7 @@ import { CashRegisterService } from '../cash-register/cash-register.service';
 import { OrdersService } from '../orders/orders.service';
 import { QrPaymentsService } from '../bank-qr/qr-payments.service';
 import { assertPaymentMethodAllowed } from '../orders/order-channel';
+import { assertCustomerOrderRules } from '../orders/customer-order-rules';
 import {
   checkReplaceable,
   MoneySignalInput,
@@ -169,7 +170,8 @@ export class OrderReplacementService {
   }
 
   /**
-   * Mismo gate de horario/caja que `OrdersService.create()`. `late_review`
+   * Mismas reglas del POS y mismo gate de horario/caja que `OrdersService.create()`
+   * (la cola no: reemplazar no suma un pedido). `late_review`
    * no tiene un equivalente de reemplazo en esta fase (no hay "solicitud de
    * reemplazo tardío") — se bloquea con el mismo criterio que `closed`,
    * documentado como límite conocido, no como bug.
@@ -181,12 +183,15 @@ export class OrderReplacementService {
     channel: OrderChannel,
   ): Promise<{ httpStatus: number; body: CreateReplacementResult }> {
     const settings = await this.operationalSettings.getRow();
+    assertCustomerOrderRules(settings, dto);
+    const cashOpen = await this.cashRegister.isOpen();
     const gate = checkoutGateAt(
       new Date(),
       { opensHour: settings.business_opens_hour, closesHour: settings.business_closes_hour },
-      await this.cashRegister.isOpen(),
+      cashOpen,
     );
-    if (gate.gate !== 'proceed') {
+    // "Seguimos atendiendo": igual que un pedido nuevo, con la caja abierta se sigue tomando.
+    if (gate.gate !== 'proceed' && !(gate.gate === 'closed' && settings.extended_service_enabled && cashOpen)) {
       throw new DomainException(
         'replacement_unavailable',
         HttpStatus.CONFLICT,

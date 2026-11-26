@@ -28,6 +28,7 @@ import { IdempotencyService } from '../common/idempotency/idempotency.service';
 import { CheckoutGate, checkoutGateAt, lateRequestExpiryFor } from '../common/time/service-window';
 import { OperationalSettingsService } from '../operational-settings/operational-settings.service';
 import { OrderQueueService } from '../order-queue/order-queue.service';
+import { assertCustomerOrderRules } from './customer-order-rules';
 import { DeliveryService, OrderQuoteResponse } from '../delivery/delivery.service';
 import { NotificationsOutService } from '../notifications-out/notifications-out.service';
 import { CashRegisterService } from '../cash-register/cash-register.service';
@@ -258,27 +259,7 @@ export class OrdersService {
     // Reglas operativas que el admin mueve desde el POS (ver operational_settings). Solo aplican a los canales de
     // cliente (WhatsApp/web): el mostrador sigue vendiendo siempre, y los teléfonos de prueba del agente no se frenan.
     const customerRules = (dto.channel === 'whatsapp' || dto.channel === 'web') && !bypassAllowed;
-    if (customerRules) {
-      if (settings.manually_closed) throw new StoreClosedError(settings.closed_message);
-      if (settings.cash_enabled === false && dto.paymentMethod === 'cash') {
-        throw new DomainException(
-          'cash_disabled',
-          HttpStatus.CONFLICT,
-          'Por ahora no estamos recibiendo pagos en efectivo. Paga con QR, por favor.',
-        );
-      }
-      if (
-        settings.allow_promo_with_items === false &&
-        dto.items.length > 0 &&
-        (dto.promotions?.length ?? 0) > 0
-      ) {
-        throw new DomainException(
-          'promo_mix_not_allowed',
-          HttpStatus.CONFLICT,
-          'Las promociones no se pueden combinar con otros productos en el mismo pedido.',
-        );
-      }
-    }
+    if (customerRules) assertCustomerOrderRules(settings, dto);
 
     let gate: CheckoutGate = bypassAllowed
       ? { gate: 'proceed' }

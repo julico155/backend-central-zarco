@@ -72,7 +72,11 @@ export class BanecoClientService {
   }
 
   async cancelQR(qrId: string): Promise<void> {
-    await this.authenticatedRequest('DELETE', '/api/qrsimple/cancelQR', { qrId });
+    const raw = await this.authenticatedRequest<{ responseCode?: number }>('DELETE', '/api/qrsimple/cancelQR', { qrId });
+    // El banco puede responder 200 y rechazar la anulación: no se da por anulado.
+    if (raw?.responseCode !== undefined && raw.responseCode !== 0) {
+      throw new Error(`cancelQR rechazado: responseCode=${raw.responseCode}`);
+    }
   }
 
   private async getEncryptedAccount(): Promise<string> {
