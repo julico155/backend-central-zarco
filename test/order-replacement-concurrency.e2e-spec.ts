@@ -61,6 +61,7 @@ describeIfDb('OrderReplacementService vs PaymentAttemptsService (integración, c
       alwaysOpen,
       { isOpen: async () => true } as never, // el gate de horario/caja de createReplacement, no el de decide()
       orders,
+      { resolveCharge: async () => undefined, retireForReplacedOrder: async () => undefined } as never,
     );
 
     const existingOpen = await db

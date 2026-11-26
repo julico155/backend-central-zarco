@@ -1557,10 +1557,13 @@ export class OrdersService {
    * POS por igual): cocina no puede empezar un pedido impago, así que no tiene
    * sentido dejarlos vivos. Se salvan los que ya tienen algo cobrado (una pata
    * de split, un pago bancario detectado) y `payment_method='cash'` — ese se
-   * cobra recién al entregar/retirar, nunca antes, así que no tiene un TTL que
-   * vencer acá (quedó excluido también de `cancellable` en la práctica: si
-   * cocina tarda en moverlo a `preparing`, no debe desaparecer solo). Devuelve
-   * cuántos canceló.
+   * cobra recién al entregar/retirar, nunca antes: si cocina tarda en moverlo a
+   * `preparing`, no debe desaparecer solo.
+   *
+   * Única excepción en efectivo: el pedido del cliente (no POS) que nunca llegó
+   * a tener ubicación. No está confirmado, cocina no lo ve, el cierre de
+   * jornada no lo toca y, mientras viva, el cliente no puede volver a pedir.
+   * Devuelve cuántos canceló.
    */
   async expireUnpaidOrders(ttlMinutes: number): Promise<number> {
     const cancellable: OrderStatus[] = ['draft', 'awaiting_location', 'confirmed'];
@@ -1571,7 +1574,16 @@ export class OrdersService {
       .select(['id', 'order_number', 'customer_id', 'channel', 'payment_method'])
       .where('status', 'in', cancellable)
       .where('payment_status', '=', 'unpaid')
-      .where('payment_method', '!=', 'cash')
+      .where((eb) =>
+        eb.or([
+          eb('payment_method', '!=', 'cash'),
+          eb.and([
+            eb('status', '=', 'awaiting_location'),
+            eb('delivery_latitude', 'is', null),
+            eb('channel', '!=', 'pos'),
+          ]),
+        ]),
+      )
       .where('created_at', '<', cutoff)
       .where('cash_confirmed_at', 'is', null)
       .where('split_cash_confirmed_at', 'is', null)
@@ -1612,14 +1624,17 @@ export class OrdersService {
 
         // El WHERE repite las condiciones clave: si el pago entró mientras
         // tanto, no se cancela.
-        const cancelled = await this.db
+        let cancel = this.db
           .updateTable('orders')
           .set({ status: 'cancelled', status_updated_by: 'system', updated_at: new Date() })
           .where('id', '=', order.id)
           .where('payment_status', '=', 'unpaid')
-          .where('status', 'in', cancellable)
-          .returning('id')
-          .executeTakeFirst();
+          .where('status', 'in', cancellable);
+        // En efectivo, si la ubicación entró mientras tanto el pedido ya está confirmado: no se toca.
+        if (order.payment_method === 'cash') {
+          cancel = cancel.where('status', '=', 'awaiting_location').where('delivery_latitude', 'is', null);
+        }
+        const cancelled = await cancel.returning('id').executeTakeFirst();
         if (!cancelled) continue;
         expired += 1;
 

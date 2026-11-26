@@ -22,6 +22,7 @@ function createService(opts: {
   dbSelectFrom: jest.Mock;
   trxSelectFrom?: jest.Mock;
   trxUpdateTable?: jest.Mock;
+  qrPayments?: Partial<{ resolveCharge: jest.Mock; retireForReplacedOrder: jest.Mock }>;
   orders?: Partial<{
     createOrderInTransaction: jest.Mock;
     applyLocationLocked: jest.Mock;
@@ -49,14 +50,21 @@ function createService(opts: {
     ...opts.orders,
   };
 
+  const qrPayments = {
+    resolveCharge: jest.fn().mockResolvedValue(undefined),
+    retireForReplacedOrder: jest.fn().mockResolvedValue(undefined),
+    ...opts.qrPayments,
+  };
+
   const service = new OrderReplacementService(
     db as never,
     idempotency as never,
     operationalSettings as never,
     cashRegister as never,
     orders as never,
+    qrPayments as never,
   );
-  return { service, trx, orders };
+  return { service, trx, orders, qrPayments };
 }
 
 describe('OrderReplacementService.resolveReplaceable', () => {
@@ -201,7 +209,7 @@ describe('OrderReplacementService.createReplacement', () => {
     // manda un orderId viejo ("order-1", lo que le dio un GET anterior).
     const currentOrder = { id: 'order-2', customer_id: 'customer-1', status: 'confirmed', payment_status: 'unpaid', delivery_type: 'delivery', delivery_latitude: null, delivery_longitude: null };
     const { service, orders } = createService({
-      dbSelectFrom: jest.fn(),
+      dbSelectFrom: tableRouter({}),
       trxSelectFrom: tableRouter({
         customers: chain(customer),
         orders: chain(currentOrder),
@@ -222,7 +230,7 @@ describe('OrderReplacementService.createReplacement', () => {
     const currentOrder = { id: 'order-1', customer_id: 'customer-1', status: 'confirmed', payment_status: 'unpaid', delivery_type: 'delivery', delivery_latitude: null, delivery_longitude: null };
     const ordersChain = chain(currentOrder);
     const { service } = createService({
-      dbSelectFrom: jest.fn(),
+      dbSelectFrom: tableRouter({}),
       trxSelectFrom: tableRouter({
         customers: chain(customer),
         orders: ordersChain,
@@ -238,7 +246,7 @@ describe('OrderReplacementService.createReplacement', () => {
   it('rejects when the order already has a money signal, without cancelling it', async () => {
     const oldOrder = { id: 'order-1', customer_id: 'customer-1', status: 'confirmed', payment_status: 'paid', delivery_type: 'delivery', delivery_latitude: null, delivery_longitude: null };
     const { service, trx, orders } = createService({
-      dbSelectFrom: jest.fn(),
+      dbSelectFrom: tableRouter({}),
       trxSelectFrom: tableRouter({
         customers: chain(customer),
         orders: chain(oldOrder),
@@ -256,7 +264,7 @@ describe('OrderReplacementService.createReplacement', () => {
   it('rejects a rejected/pending_review payment_status too, not just paid', async () => {
     const oldOrder = { id: 'order-1', customer_id: 'customer-1', status: 'confirmed', payment_status: 'rejected', delivery_type: 'delivery', delivery_latitude: null, delivery_longitude: null };
     const { service } = createService({
-      dbSelectFrom: jest.fn(),
+      dbSelectFrom: tableRouter({}),
       trxSelectFrom: tableRouter({
         customers: chain(customer),
         orders: chain(oldOrder),
@@ -284,7 +292,7 @@ describe('OrderReplacementService.createReplacement', () => {
     };
     const updateOrders = chain(undefined);
     const { service, trx, orders } = createService({
-      dbSelectFrom: jest.fn(),
+      dbSelectFrom: tableRouter({}),
       trxSelectFrom: tableRouter({
         customers: chain(customer),
         orders: chain(oldOrder), // reused for the FOR UPDATE lookup AND the post-create re-select of the new row
@@ -348,7 +356,7 @@ describe('OrderReplacementService.createReplacement', () => {
       .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(newActiveOrder);
     const { service, orders } = createService({
-      dbSelectFrom: jest.fn(),
+      dbSelectFrom: tableRouter({}),
       trxSelectFrom: tableRouter({ customers: chain(customer), orders: ordersChain }),
     });
 
@@ -368,7 +376,7 @@ describe('OrderReplacementService.createReplacement', () => {
       delivery_longitude: -63.18,
     };
     const { service, orders } = createService({
-      dbSelectFrom: jest.fn(),
+      dbSelectFrom: tableRouter({}),
       trxSelectFrom: tableRouter({
         customers: chain(customer),
         orders: chain(oldOrder),
@@ -397,7 +405,7 @@ describe('OrderReplacementService — canal web (apiClient=web)', () => {
     const oldOrder = { id: 'order-1', customer_id: 'customer-1', status: 'confirmed', payment_status: 'unpaid', delivery_type: 'delivery', delivery_latitude: null, delivery_longitude: null };
     const ordersChain = chain(oldOrder);
     const { service } = createService({
-      dbSelectFrom: jest.fn(),
+      dbSelectFrom: tableRouter({}),
       trxSelectFrom: tableRouter({
         customers: chain(customer),
         orders: ordersChain,
@@ -416,7 +424,7 @@ describe('OrderReplacementService — canal web (apiClient=web)', () => {
     // cuando el único pedido activo del cliente es de otro canal: la query
     // con channel='web' no encuentra nada, así que no hay candidato alguno.
     const { service, orders } = createService({
-      dbSelectFrom: jest.fn(),
+      dbSelectFrom: tableRouter({}),
       trxSelectFrom: tableRouter({ customers: chain(customer), orders: chain(undefined) }),
     });
 
@@ -429,7 +437,7 @@ describe('OrderReplacementService — canal web (apiClient=web)', () => {
     const oldOrder = { id: 'order-1', customer_id: 'customer-1', status: 'confirmed', payment_status: 'unpaid', delivery_type: 'pickup', delivery_latitude: null, delivery_longitude: null };
     const updateOrders = chain(undefined);
     const { service, trx, orders } = createService({
-      dbSelectFrom: jest.fn(),
+      dbSelectFrom: tableRouter({}),
       trxSelectFrom: tableRouter({
         customers: chain(customer),
         orders: chain(oldOrder),
@@ -464,7 +472,7 @@ describe('OrderReplacementService — canal web (apiClient=web)', () => {
       delivery_longitude: -63.18,
     };
     const { service, orders } = createService({
-      dbSelectFrom: jest.fn(),
+      dbSelectFrom: tableRouter({}),
       trxSelectFrom: tableRouter({
         customers: chain(customer),
         orders: chain(oldOrder),
@@ -483,7 +491,7 @@ describe('OrderReplacementService — canal web (apiClient=web)', () => {
   it('acepta paymentMethod distinto de qr (web no está restringido a QR como WhatsApp)', async () => {
     const oldOrder = { id: 'order-1', customer_id: 'customer-1', status: 'confirmed', payment_status: 'unpaid', delivery_type: 'pickup', delivery_latitude: null, delivery_longitude: null };
     const { service } = createService({
-      dbSelectFrom: jest.fn(),
+      dbSelectFrom: tableRouter({}),
       trxSelectFrom: tableRouter({
         customers: chain(customer),
         orders: chain(oldOrder),
@@ -499,5 +507,41 @@ describe('OrderReplacementService — canal web (apiClient=web)', () => {
       'web',
     );
     expect(result.httpStatus).toBe(201);
+  });
+
+  const unpaidWithLocation = { id: 'order-1', customer_id: 'customer-1', status: 'confirmed', payment_status: 'unpaid', delivery_type: 'delivery', delivery_latitude: -17.78, delivery_longitude: -63.18 };
+  const trxFor = () => tableRouter({ customers: chain(customer), orders: chain(unpaidWithLocation), bank_qr_charges: chain([]), payment_attempts: chain([]) });
+
+  it('asks the bank about the old QR before replacing, and retires it afterwards', async () => {
+    const { service, orders, qrPayments } = createService({
+      dbSelectFrom: tableRouter({ bank_qr_charges: chain([{ qr_id: 'qr-old' }]) }),
+      trxSelectFrom: trxFor(),
+    });
+
+    await service.createReplacement(dto, 'idem-1', 'whatsapp-gateway', 'whatsapp');
+
+    expect(qrPayments.resolveCharge).toHaveBeenCalledWith('qr-old');
+    expect(qrPayments.resolveCharge.mock.invocationCallOrder[0]).toBeLessThan(orders.createOrderInTransaction.mock.invocationCallOrder[0]);
+    expect(qrPayments.retireForReplacedOrder).toHaveBeenCalledWith('order-1');
+  });
+
+  it('does not replace anything when the bank check blows up', async () => {
+    const { service, orders } = createService({
+      dbSelectFrom: tableRouter({ bank_qr_charges: chain([{ qr_id: 'qr-old' }]) }),
+      trxSelectFrom: trxFor(),
+      qrPayments: { resolveCharge: jest.fn().mockRejectedValue(new Error('db_down')) },
+    });
+
+    await expect(service.createReplacement(dto, 'idem-1', 'whatsapp-gateway', 'whatsapp')).rejects.toThrow('db_down');
+    expect(orders.createOrderInTransaction).not.toHaveBeenCalled();
+  });
+
+  it('does not copy the previous location when keepPreviousLocation is false', async () => {
+    const { service, orders } = createService({ dbSelectFrom: tableRouter({}), trxSelectFrom: trxFor() });
+
+    await service.createReplacement({ ...dto, keepPreviousLocation: false }, 'idem-1', 'whatsapp-gateway', 'whatsapp');
+
+    expect(orders.createOrderInTransaction).toHaveBeenCalled();
+    expect(orders.applyLocationLocked).not.toHaveBeenCalled();
   });
 });

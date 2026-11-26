@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsIn,
   IsOptional,
   IsString,
@@ -49,6 +50,14 @@ export class CreateOrderReplacementDto {
   @IsString()
   @MaxLength(500)
   notes?: string;
+
+  /**
+   * `false` cuando quien reemplaza ya trae la ubicación del pedido nuevo (checkout web desde un menú nuevo) y la va a
+   * adjuntar él: copiar la anterior haría chocar esa llamada con `location_conflict`. Sin el campo, WhatsApp la copia.
+   */
+  @IsOptional()
+  @IsBoolean()
+  keepPreviousLocation?: boolean;
 
   @IsArray()
   @ArrayMinSize(0)

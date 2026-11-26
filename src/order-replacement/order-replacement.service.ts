@@ -8,6 +8,7 @@ import { checkoutGateAt } from '../common/time/service-window';
 import { OperationalSettingsService } from '../operational-settings/operational-settings.service';
 import { CashRegisterService } from '../cash-register/cash-register.service';
 import { OrdersService } from '../orders/orders.service';
+import { QrPaymentsService } from '../bank-qr/qr-payments.service';
 import { assertPaymentMethodAllowed } from '../orders/order-channel';
 import {
   checkReplaceable,
@@ -84,6 +85,7 @@ export class OrderReplacementService {
     private readonly operationalSettings: OperationalSettingsService,
     private readonly cashRegister: CashRegisterService,
     private readonly orders: OrdersService,
+    private readonly qrPayments: QrPaymentsService,
   ) {}
 
   async resolveReplaceable(customerPhoneRaw: string, channel: OrderChannel): Promise<ReplaceableOrderResult> {
@@ -194,6 +196,9 @@ export class OrderReplacementService {
     assertPaymentMethodAllowed(channel, dto.paymentMethod);
 
     const phone = normalizePhone(dto.customerPhone, { assumeInternational: true });
+    // Última mirada al banco ANTES de cancelar nada: si el cliente acaba de pagar el QR anterior y el polling todavía
+    // no lo vio, el pago se aplica ahora y el reemplazo se rechaza por `already_paid`.
+    await this.resolvePendingCharges(dto.orderId);
     const outcome = await this.idempotency.run<CreateReplacementResult>({
       apiClient,
       endpoint: REPLACEMENT_ENDPOINT,
@@ -206,6 +211,13 @@ export class OrderReplacementService {
     });
 
     if (outcome.created && outcome.body.result === 'replaced') {
+      const { replacedOrderId } = outcome.body;
+      // El QR del pedido reemplazado no debe seguir cobrable.
+      this.qrPayments
+        .retireForReplacedOrder(replacedOrderId)
+        .catch((error: Error) =>
+          this.logger.warn(`No se pudo anular el QR del pedido reemplazado ${replacedOrderId}: ${error.message}`),
+        );
       const order = await this.orders.findById(outcome.body.orderId);
       this.orders
         .notifyOrderCreated(order)
@@ -214,6 +226,16 @@ export class OrderReplacementService {
         );
     }
     return { httpStatus: outcome.status, body: outcome.body };
+  }
+
+  private async resolvePendingCharges(orderId: string): Promise<void> {
+    const pending = await this.db
+      .selectFrom('bank_qr_charges')
+      .select('qr_id')
+      .where('order_id', '=', orderId)
+      .where('status', '=', 'pending')
+      .execute();
+    for (const charge of pending) await this.qrPayments.resolveCharge(charge.qr_id);
   }
 
   private async executeReplacement(
@@ -304,6 +326,7 @@ export class OrderReplacementService {
     // (ver decideLocationAttach) al traer una ubicación distinta sobre un
     // pedido que ya no está awaiting_location.
     if (
+      dto.keepPreviousLocation !== false &&
       channel === 'whatsapp' &&
       dto.deliveryType === 'delivery' &&
       old.delivery_type === 'delivery' &&

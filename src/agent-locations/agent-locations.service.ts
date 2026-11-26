@@ -116,13 +116,13 @@ export class AgentLocationsService {
     // vencido puede seguir en awaiting_location unos segundos: no se revive.
     // El TTL se compara con el reloj de la base, no con el del proceso.
     //
-    // payment_method='cash' queda excluido del TTL (igual que en
-    // OrdersService.expireUnpaidOrders): ese pedido se cobra al entregar/
-    // retirar, nunca antes, así que nunca lo cancela el cron — y por lo tanto
-    // tampoco puede expirar acá. Sin esta excepción, un pedido en efectivo
-    // real (p.ej. porque la notificación de location_request tardó en
-    // reintentarse) queda invisible para attach aunque replaceable siga
-    // devolviéndolo como awaiting_location — contradicción real, no cosmética.
+    // payment_method='cash' queda excluido de este filtro: mientras el pedido
+    // siga en awaiting_location se le puede adjuntar la ubicación. Quien lo
+    // vence es solo el cron (OrdersService.expireUnpaidOrders, pedidos de
+    // clientes que nunca mandaron ubicación), que lo pasa a cancelled. Sin esta
+    // excepción, un pedido en efectivo que el cron no vence (p.ej. de POS) queda
+    // invisible para attach aunque replaceable siga devolviéndolo como
+    // awaiting_location — contradicción real, no cosmética.
     const ttlMinutes = this.config.get('unpaidOrderTtlMinutes', { infer: true });
     const waiting: OrderRow[] = await trx
       .selectFrom('orders')

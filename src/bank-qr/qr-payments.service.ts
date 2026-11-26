@@ -537,6 +537,34 @@ export class QrPaymentsService {
     return rows.map((r) => r.qr_id);
   }
 
+  /**
+   * Anula el QR de un pedido que se reemplazó. A diferencia de `cancelForOrder`, el cobro solo se da por anulado si el
+   * banco lo confirma: si no (p.ej. porque se pagó en ese instante) queda `pending` y el polling lo sigue mirando, así
+   * un pago sobre el pedido viejo llega a staff como `paid_unapplied` en vez de perderse.
+   */
+  async retireForReplacedOrder(orderId: string): Promise<void> {
+    const charges = await this.db
+      .selectFrom('bank_qr_charges')
+      .select(['id', 'qr_id'])
+      .where('order_id', '=', orderId)
+      .where('status', '=', 'pending')
+      .execute();
+
+    for (const charge of charges) {
+      try {
+        await this.baneco.cancelQR(charge.qr_id);
+      } catch (error) {
+        this.logger.warn(`cancelQR falló al reemplazar el pedido ${orderId}: ${(error as Error).message}`);
+        continue;
+      }
+      await this.db
+        .updateTable('bank_qr_charges')
+        .set({ status: 'cancelled', updated_at: new Date() })
+        .where('id', '=', charge.id)
+        .execute();
+    }
+  }
+
   /** Best-effort: cancelar el QR bancario cuando el pedido se cancela por afuera. No bloquea la cancelación del pedido. */
   async cancelForOrder(orderId: string): Promise<void> {
     const charge = await this.db
