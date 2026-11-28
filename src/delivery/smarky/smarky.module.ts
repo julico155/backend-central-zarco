@@ -29,6 +29,6 @@ import { SmarkyWebhookService } from './smarky-webhook.service';
     SmarkyWebhookService,
     SmarkyTrackingService,
   ],
-  exports: [SmarkyDeliveryService],
+  exports: [SmarkyDeliveryService, SMARKY_CLIENT],
 })
 export class SmarkyModule {}

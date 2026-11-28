@@ -52,6 +52,23 @@ Contrato de la plataforma: `smarky-delivery-platform/docs/openapi.yaml`.
 7. `GET /internal/agent/orders/tracking?customerPhone=` (solo con bearer de servicio):
    link y estado del pedido en curso, para el agente. Nunca devuelve el código.
 
+## Precio de envío al cliente (con `smarky`)
+
+El **tarifario y el modo lluvia salen solo de la plataforma**. `POST /delivery/quotes` (agente
+y menú web) y la cotización del pedido (ubicación, reemplazo) piden `POST /v1/cotizaciones`
+y guardan `baseFee` como tarifa y `rainSurcharge` como recargo. El recargo por lluvia y las
+bandas del POS (`operational_settings`, `delivery_tariff_bands`) **no intervienen**.
+
+- El precio queda congelado al cotizar: encender o apagar la lluvia después no cambia ese pedido.
+- La plataforma no cubre el destino (`out_of_coverage`, `no_route`): cotización manual. El monto
+  que escribe el staff es el envío completo; no se le suma ningún recargo.
+- La plataforma no responde: `503 delivery_platform_unavailable`, sin precio y sin usar el del
+  POS. El pedido queda esperando ubicación y se puede reintentar.
+- La entrega se pide con una cotización nueva (paso 1 de arriba). Si el modo lluvia o el tarifario
+  cambian entre el momento en que se cotizó al cliente y ese pedido de moto, los dos montos difieren.
+
+Con `DELIVERY_PROVIDER=internal` vuelven las bandas y la lluvia del POS.
+
 ## Variables (al final de `.env.example`)
 
 ```

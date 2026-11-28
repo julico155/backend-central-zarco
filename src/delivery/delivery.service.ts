@@ -11,6 +11,7 @@ import { OperationalSettingsService } from '../operational-settings/operational-
 import { DeliveryTariffService } from './delivery-tariff.service';
 import { DISTANCE_SERVICE, DistanceService } from './distance/distance.service';
 import { QuoteDeliveryDto } from './dto/quote-delivery.dto';
+import { PlatformQuoteService } from './platform-quote.service';
 import { composeStandaloneQuote } from './standalone-quote';
 
 export interface StandaloneQuoteResponse {
@@ -37,12 +38,32 @@ export interface OrderQuoteResponse {
   deliveryQuoteStatus: string | null;
 }
 
+type CustomerQuote =
+  | {
+      ok: true;
+      meters: number;
+      source: 'mapbox' | 'straight_line';
+      feeAmount: number;
+      surchargeAmount: number;
+    }
+  | {
+      ok: false;
+      meters: number | null;
+      source: 'mapbox' | 'straight_line' | null;
+      /** `manualQuote`: lo cotiza una persona; si es false, la cotización falló. */
+      manualQuote: boolean;
+      errorCode: string;
+    };
+
 /**
  * Cotización de delivery. Portado de apply_delivery_quote_v3 /
  * apply_manual_delivery_quote_v2 / mark_delivery_quote_result_v2
  * (saas_smarky) — mismas guardas y mismo orden de operaciones, adaptado al
  * esquema nuevo (orders.delivery_base_amount/delivery_surcharge_amount ya
- * separados; sin `out_of_coverage`, que la v2 nunca podía producir).
+ * separados).
+ *
+ * Con el reparto por plataforma (`DELIVERY_PROVIDER=smarky`) el tarifario y el
+ * modo lluvia salen de ella; sin plataforma, de las bandas y el recargo del POS.
  */
 @Injectable()
 export class DeliveryService {
@@ -51,6 +72,7 @@ export class DeliveryService {
     private readonly tariff: DeliveryTariffService,
     @Inject(DISTANCE_SERVICE) private readonly distance: DistanceService,
     private readonly operationalSettings: OperationalSettingsService,
+    private readonly platform: PlatformQuoteService,
   ) {}
 
   /** POST /delivery/quotes — standalone, sin pedido asociado todavía. */
@@ -65,41 +87,35 @@ export class DeliveryService {
       .executeTakeFirst();
     if (existing) return toStandaloneResponse(existing);
 
-    const settings = await this.operationalSettings.getRow();
-    const origin = this.requireRestaurantOrigin(settings);
-    const { meters, source } = await this.distance.metersBetween(origin, {
+    // Si la plataforma no responde, esto lanza y NO se guarda nada: el reintento
+    // con la misma Idempotency-Key vuelve a cotizar.
+    const quote = await this.quoteForCustomer({
       latitude: dto.latitude,
       longitude: dto.longitude,
     });
-    const fee = await this.tariff.feeForMeters(meters);
-    const amounts = composeStandaloneQuote(fee, {
-      enabled: settings.rain_surcharge_enabled,
-      amount: Number(settings.rain_surcharge_amount),
-    });
 
-    const values = fee.ok && amounts
+    const values = quote.ok
       ? {
           idempotency_key: idempotencyKey,
           latitude: dto.latitude,
           longitude: dto.longitude,
           status: 'quoted' as const,
-          distance_meters: meters,
-          distance_source: source,
-          fee_amount: amounts.feeAmount.toFixed(2),
-          surcharge_amount: amounts.surchargeAmount.toFixed(2),
+          distance_meters: quote.meters,
+          distance_source: quote.source,
+          fee_amount: quote.feeAmount.toFixed(2),
+          surcharge_amount: quote.surchargeAmount.toFixed(2),
           error_code: null,
         }
       : {
           idempotency_key: idempotencyKey,
           latitude: dto.latitude,
           longitude: dto.longitude,
-          status: (!fee.ok && fee.reason === 'manual_quote' ? 'manual_quote' : 'failed') as
-            'manual_quote' | 'failed',
-          distance_meters: !fee.ok && fee.reason === 'manual_quote' ? meters : null,
-          distance_source: !fee.ok && fee.reason === 'manual_quote' ? source : null,
+          status: (quote.manualQuote ? 'manual_quote' : 'failed') as 'manual_quote' | 'failed',
+          distance_meters: quote.manualQuote ? quote.meters : null,
+          distance_source: quote.manualQuote ? quote.source : null,
           fee_amount: null,
           surcharge_amount: null,
-          error_code: fee.ok ? null : fee.reason,
+          error_code: quote.errorCode,
         };
 
     const inserted = await this.db
@@ -187,27 +203,24 @@ export class DeliveryService {
         throw new ValidationError('El pedido todavía no tiene ubicación adjunta.');
       }
 
-      const settings = await this.operationalSettings.getRow();
-      const origin = this.requireRestaurantOrigin(settings);
-      const { meters } = await this.distance.metersBetween(origin, {
-        latitude: order.delivery_latitude,
-        longitude: order.delivery_longitude,
-      });
-      const fee = await this.tariff.feeForMeters(meters, trx);
+      const quote = await this.quoteForCustomer(
+        { latitude: order.delivery_latitude, longitude: order.delivery_longitude },
+        trx,
+      );
 
-      if (!fee.ok) {
+      if (!quote.ok) {
         // Por encima del techo: NO se escribe delivery_amount (un delivery en
         // Bs 0 sería un total incorrecto). Queda pending_manual, vivo.
         await trx
           .updateTable('orders')
-          .set({ delivery_quote_status: 'pending_manual', delivery_distance_meters: meters })
+          .set({ delivery_quote_status: 'pending_manual', delivery_distance_meters: quote.meters })
           .where('id', '=', order.id)
           .execute();
 
         return {
           result: 'pending_manual',
           orderId: order.id,
-          deliveryDistanceMeters: meters,
+          deliveryDistanceMeters: quote.meters,
           deliveryBaseAmount: null,
           deliverySurchargeAmount: null,
           totalAmount: Number(order.total_amount),
@@ -217,16 +230,14 @@ export class DeliveryService {
       }
 
       // EL CONGELADO: dentro de la misma transacción, con el pedido bloqueado.
-      const surcharge = settings.rain_surcharge_enabled
-        ? Number(settings.rain_surcharge_amount)
-        : 0;
-      const totalAmount = Number(order.subtotal_amount) + fee.amount + surcharge;
+      const { meters, feeAmount, surchargeAmount: surcharge } = quote;
+      const totalAmount = Number(order.subtotal_amount) + feeAmount + surcharge;
 
       await trx
         .updateTable('orders')
         .set({
           delivery_distance_meters: meters,
-          delivery_base_amount: fee.amount.toFixed(2),
+          delivery_base_amount: feeAmount.toFixed(2),
           delivery_surcharge_amount: surcharge.toFixed(2),
           total_amount: totalAmount.toFixed(2),
           delivery_quote_status: 'quoted',
@@ -240,7 +251,7 @@ export class DeliveryService {
         result: 'applied',
         orderId: order.id,
         deliveryDistanceMeters: meters,
-        deliveryBaseAmount: fee.amount,
+        deliveryBaseAmount: feeAmount,
         deliverySurchargeAmount: surcharge,
         totalAmount,
         status: 'confirmed',
@@ -279,13 +290,17 @@ export class DeliveryService {
         throw new ValidationError('El pedido no usa pricing dinámico de delivery.');
       }
 
-      const cap = await this.tariff.maxAutomaticMeters(trx);
-      if (order.delivery_distance_meters === null || order.delivery_distance_meters <= cap) {
-        throw new DomainException(
-          'manual_quote_not_applicable',
-          HttpStatus.CONFLICT,
-          `La cotización manual solo aplica por encima del techo automático (${cap} m).`,
-        );
+      // Con la plataforma, un pedido solo queda pending_manual porque ELLA no cubre el
+      // destino: el techo de las bandas del POS no aplica.
+      if (!this.platform.enabled) {
+        const cap = await this.tariff.maxAutomaticMeters(trx);
+        if (order.delivery_distance_meters === null || order.delivery_distance_meters <= cap) {
+          throw new DomainException(
+            'manual_quote_not_applicable',
+            HttpStatus.CONFLICT,
+            `La cotización manual solo aplica por encima del techo automático (${cap} m).`,
+          );
+        }
       }
 
       if (order.delivery_quote_status === 'quoted') {
@@ -317,10 +332,10 @@ export class DeliveryService {
         );
       }
 
-      const settings = await this.operationalSettings.getRow();
-      const surcharge = settings.rain_surcharge_enabled
-        ? Number(settings.rain_surcharge_amount)
-        : 0;
+      // Con la plataforma el recargo del POS no existe: el monto manual es el envío completo.
+      const surcharge = this.platform.enabled
+        ? 0
+        : posRainSurcharge(await this.operationalSettings.getRow());
       const totalAmount = Number(order.subtotal_amount) + amount + surcharge;
 
       await trx
@@ -349,6 +364,62 @@ export class DeliveryService {
     });
   }
 
+  /**
+   * Precio de envío hasta un destino, de UNA sola fuente: la plataforma de reparto
+   * (tarifario y modo lluvia suyos) o, sin ella, las bandas y la lluvia del POS.
+   * Lanza si la plataforma está encendida y no responde: nunca se cae al POS.
+   */
+  private async quoteForCustomer(
+    destination: { latitude: number; longitude: number },
+    trx?: Transaction<Database>,
+  ): Promise<CustomerQuote> {
+    if (this.platform.enabled) {
+      const platform = await this.platform.quote(destination);
+      if (!platform.ok) {
+        return {
+          ok: false,
+          meters: platform.distanceMeters,
+          source: platform.distanceMeters === null ? null : 'mapbox',
+          manualQuote: true,
+          errorCode: platform.errorCode,
+        };
+      }
+      return {
+        ok: true,
+        meters: platform.distanceMeters,
+        source: 'mapbox',
+        feeAmount: platform.baseAmount,
+        surchargeAmount: platform.surchargeAmount,
+      };
+    }
+
+    const settings = await this.operationalSettings.getRow();
+    const origin = this.requireRestaurantOrigin(settings);
+    const { meters, source } = await this.distance.metersBetween(origin, destination);
+    const fee = await this.tariff.feeForMeters(meters, trx);
+    const amounts = composeStandaloneQuote(fee, {
+      enabled: settings.rain_surcharge_enabled,
+      amount: Number(settings.rain_surcharge_amount),
+    });
+    if (!fee.ok || !amounts) {
+      const reason = fee.ok ? 'invalid_distance' : fee.reason;
+      return {
+        ok: false,
+        meters,
+        source,
+        manualQuote: reason === 'manual_quote',
+        errorCode: reason,
+      };
+    }
+    return {
+      ok: true,
+      meters,
+      source,
+      feeAmount: amounts.feeAmount,
+      surchargeAmount: amounts.surchargeAmount,
+    };
+  }
+
   private requireRestaurantOrigin(settings: {
     restaurant_latitude: number | null;
     restaurant_longitude: number | null;
@@ -362,6 +433,13 @@ export class DeliveryService {
     }
     return { latitude: settings.restaurant_latitude, longitude: settings.restaurant_longitude };
   }
+}
+
+function posRainSurcharge(settings: {
+  rain_surcharge_enabled: boolean;
+  rain_surcharge_amount: string;
+}): number {
+  return settings.rain_surcharge_enabled ? Number(settings.rain_surcharge_amount) : 0;
 }
 
 function toStandaloneResponse(row: {

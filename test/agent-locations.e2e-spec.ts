@@ -6,6 +6,7 @@ import { IdempotencyService } from '../src/common/idempotency/idempotency.servic
 import { DomainException } from '../src/common/exceptions/domain-exception';
 import { Database } from '../src/database/types';
 import { DeliveryService } from '../src/delivery/delivery.service';
+import { PlatformQuoteService } from '../src/delivery/platform-quote.service';
 import { OrdersService } from '../src/orders/orders.service';
 import { createTestDb, describeIfDb } from './utils/test-db';
 
@@ -112,7 +113,13 @@ describeIfDb('Ubicación de pedidos y cotización sin pedido (integración)', ()
   beforeAll(() => {
     db = createTestDb();
     const settingsStub = { getRow: async () => settings } as never;
-    delivery = new DeliveryService(db, tariff as never, distance as never, settingsStub);
+    delivery = new DeliveryService(
+      db,
+      tariff as never,
+      distance as never,
+      settingsStub,
+      new PlatformQuoteService(null),
+    );
     orders = new OrdersService(
       db,
       {} as never,

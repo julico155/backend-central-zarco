@@ -22,6 +22,11 @@ export const SMARKY_DELIVERY_STATUSES: readonly SmarkyDeliveryStatus[] = [
 export interface SmarkyQuote {
   quoteId: string;
   distanceMeters: number;
+  /** Tarifa de la banda, sin lluvia. */
+  baseFee: string;
+  /** Recargo por lluvia congelado en esta cotización; "0.00" con el modo lluvia apagado. */
+  rainSurcharge: string;
+  /** `baseFee + rainSurcharge`: lo que ve y cobra el repartidor. */
   fee: string;
   estimatedMinutes: number;
   expiresAt: string;

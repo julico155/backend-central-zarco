@@ -9,17 +9,20 @@ import { DeliveryService } from './delivery.service';
 import { DeliveryTariffService } from './delivery-tariff.service';
 import { DISTANCE_SERVICE, DistanceService, HaversineDistanceService } from './distance/distance.service';
 import { MapboxDistanceService } from './distance/mapbox-distance.service';
+import { PlatformQuoteService } from './platform-quote.service';
+import { SmarkyModule } from './smarky/smarky.module';
 
 @Module({
   // forwardRef: OrdersModule ya importa DeliveryModule (OrdersService cotiza
   // dentro de su propia transacción vía quoteForOrderInTransaction); acá es
   // solo para que el controller dispare el QR tras cotizar por este otro
   // camino (quote/quote-manual), sin duplicar la lógica de envío.
-  imports: [CommonModule, OperationalSettingsModule, forwardRef(() => OrdersModule)],
+  imports: [CommonModule, OperationalSettingsModule, SmarkyModule, forwardRef(() => OrdersModule)],
   controllers: [DeliveryController],
   providers: [
     DeliveryService,
     DeliveryTariffService,
+    PlatformQuoteService,
     {
       provide: DISTANCE_SERVICE,
       useFactory: (config: ConfigService<AppConfig, true>): DistanceService => {

@@ -4,6 +4,9 @@ import { SmarkyCreateDeliveryInput, SmarkyDeliveryCreated, SmarkyQuote } from '.
 const REQUEST_TIMEOUT_MS = 8000;
 const MAX_ATTEMPTS = 3;
 const RETRY_BASE_DELAY_MS = 500;
+/** Cotización que alguien está esperando: el agente y el menú web cortan a los 10 s. */
+const CUSTOMER_QUOTE_TIMEOUT_MS = 4000;
+const CUSTOMER_QUOTE_ATTEMPTS = 2;
 
 /** Error de la plataforma: `{ code, message, details }`. Se decide por `code`, nunca por el texto. */
 export class SmarkyApiError extends Error {
@@ -46,6 +49,14 @@ export class SmarkyClient {
     return this.withRetry(() => this.request<SmarkyQuote>('/v1/cotizaciones', { destination }));
   }
 
+  /** Misma cotización, con un presupuesto corto (peor caso 8,5 s) para responder antes del corte del cliente. */
+  quoteForCustomer(destination: { latitude: number; longitude: number }): Promise<SmarkyQuote> {
+    return this.withRetry(
+      () => this.request<SmarkyQuote>('/v1/cotizaciones', { destination }, CUSTOMER_QUOTE_TIMEOUT_MS),
+      CUSTOMER_QUOTE_ATTEMPTS,
+    );
+  }
+
   /** Idempotente por `externalOrderId`: reintentar tras un timeout no crea una segunda entrega. */
   createDelivery(input: SmarkyCreateDeliveryInput): Promise<SmarkyDeliveryCreated> {
     return this.withRetry(() => this.request<SmarkyDeliveryCreated>('/v1/entregas', input));
@@ -59,12 +70,12 @@ export class SmarkyClient {
     return body.deliveryCode;
   }
 
-  private async withRetry<T>(operation: () => Promise<T>): Promise<T> {
+  private async withRetry<T>(operation: () => Promise<T>, maxAttempts = MAX_ATTEMPTS): Promise<T> {
     for (let attempt = 1; ; attempt++) {
       try {
         return await operation();
       } catch (error) {
-        if (!(error instanceof SmarkyApiError) || !error.retryable || attempt >= MAX_ATTEMPTS) {
+        if (!(error instanceof SmarkyApiError) || !error.retryable || attempt >= maxAttempts) {
           throw error;
         }
         await this.sleep(RETRY_BASE_DELAY_MS * 2 ** (attempt - 1));
@@ -72,10 +83,10 @@ export class SmarkyClient {
     }
   }
 
-  private async request<T>(path: string, body?: unknown): Promise<T> {
+  private async request<T>(path: string, body?: unknown, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
     const label = `POST ${path.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/gi, ':id')}`;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     let response: Response;
     try {
       response = await this.fetchFn(`${this.options.baseUrl}${path}`, {
