@@ -29,6 +29,7 @@ function createService(opts: {
     applyLocationLocked: jest.Mock;
     findById: jest.Mock;
     notifyOrderCreated: jest.Mock;
+    sendQrConfirmationAfterQuote: jest.Mock;
   }>;
 }) {
   const trx = { selectFrom: opts.trxSelectFrom ?? jest.fn(), updateTable: opts.trxUpdateTable ?? jest.fn(() => chain(undefined)) };
@@ -44,6 +45,7 @@ function createService(opts: {
   };
   const cashRegister = { isOpen: jest.fn().mockResolvedValue(true) };
   const orders = {
+    sendQrConfirmationAfterQuote: jest.fn().mockResolvedValue(undefined),
     createOrderInTransaction: jest.fn().mockResolvedValue({ id: 'new-order', orderNumber: 'ORD-NEW' }),
     applyLocationLocked: jest.fn().mockResolvedValue({ decision: 'attach', quote: { result: 'applied' } }),
     findById: jest.fn().mockResolvedValue({ id: 'new-order' }),
@@ -53,7 +55,7 @@ function createService(opts: {
 
   const qrPayments = {
     resolveCharge: jest.fn().mockResolvedValue(undefined),
-    retireForReplacedOrder: jest.fn().mockResolvedValue(undefined),
+    retireForReplacedOrder: jest.fn().mockResolvedValue(true),
     ...opts.qrPayments,
   };
 
@@ -555,5 +557,70 @@ describe('OrderReplacementService — canal web (apiClient=web)', () => {
 
     await expect(service.createReplacement({ ...dto, ...overrides }, 'idem-1', 'whatsapp-gateway', 'whatsapp')).rejects.toMatchObject({ code });
     expect(orders.createOrderInTransaction).not.toHaveBeenCalled();
+  });
+});
+
+describe('OrderReplacementService.switchToCash', () => {
+  const ORDER = 'order-1';
+  const dto = { customerPhone: '+59170001234', orderId: ORDER };
+  const qrOrder = { id: ORDER, order_number: 'ORD-0001', customer_id: 'customer-1', status: 'confirmed', payment_status: 'unpaid', payment_method: 'qr', delivery_type: 'delivery', delivery_latitude: -17.7, delivery_longitude: -63.1, notes: null };
+
+  function setup(opts: { order?: Record<string, unknown> | undefined; charges?: unknown[]; retired?: boolean; settings?: Record<string, unknown> } = {}) {
+    const order = 'order' in opts ? opts.order : qrOrder;
+    const tables = () => tableRouter({ customers: chain(customer), orders: chain(order), bank_qr_charges: chain(opts.charges ?? []), payment_attempts: chain([]) });
+    const ordersUpdate = chain(undefined);
+    const attemptsUpdate = chain(undefined);
+    const built = createService({
+      dbSelectFrom: tables(),
+      trxSelectFrom: tables(),
+      trxUpdateTable: jest.fn((table: string) => (table === 'orders' ? ordersUpdate : attemptsUpdate)),
+      qrPayments: { retireForReplacedOrder: jest.fn().mockResolvedValue(opts.retired ?? true) },
+      settings: opts.settings,
+    });
+    return { ...built, ordersUpdate, attemptsUpdate };
+  }
+
+  it('anula el QR en el banco, pasa el mismo pedido a efectivo y avisa como un pedido en efectivo', async () => {
+    const { service, qrPayments, orders, ordersUpdate, attemptsUpdate } = setup();
+    await expect(service.switchToCash(dto, 'whatsapp')).resolves.toEqual({ result: 'switched' });
+    expect(qrPayments.retireForReplacedOrder).toHaveBeenCalledWith(ORDER);
+    expect(ordersUpdate.set).toHaveBeenCalledWith(expect.objectContaining({ payment_method: 'cash' }));
+    expect(ordersUpdate.set.mock.calls[0][0]).not.toHaveProperty('payment_status');
+    expect(attemptsUpdate.set).toHaveBeenCalledWith(expect.objectContaining({ review_status: 'rejected' }));
+    expect(orders.sendQrConfirmationAfterQuote).toHaveBeenCalledWith(ORDER);
+    expect(orders.createOrderInTransaction).not.toHaveBeenCalled();
+  });
+
+  it('si el banco no confirma la anulación, el pedido sigue en QR', async () => {
+    const { service, ordersUpdate, orders } = setup({ retired: false });
+    await expect(service.switchToCash(dto, 'whatsapp')).resolves.toEqual({ result: 'qr_not_annulled' });
+    expect(ordersUpdate.set).not.toHaveBeenCalled();
+    expect(orders.sendQrConfirmationAfterQuote).not.toHaveBeenCalled();
+  });
+
+  it('con un pago detectado no anula ni cambia nada', async () => {
+    const { service, qrPayments, ordersUpdate } = setup({ charges: [{ qr_id: 'qr-1', status: 'confirmed', paid_detected_at: new Date() }] });
+    await expect(service.switchToCash(dto, 'whatsapp')).resolves.toEqual({ result: 'not_switchable', reasonCode: 'payment_in_progress' });
+    expect(qrPayments.retireForReplacedOrder).not.toHaveBeenCalled();
+    expect(ordersUpdate.set).not.toHaveBeenCalled();
+  });
+
+  it('repetir sobre un pedido ya en efectivo responde switched sin volver a avisar', async () => {
+    const { service, qrPayments, orders } = setup({ order: { ...qrOrder, payment_method: 'cash' } });
+    await expect(service.switchToCash(dto, 'whatsapp')).resolves.toEqual({ result: 'switched' });
+    expect(qrPayments.retireForReplacedOrder).not.toHaveBeenCalled();
+    expect(orders.sendQrConfirmationAfterQuote).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['el efectivo está apagado en el POS', { settings: { cash_enabled: false } }, { result: 'not_switchable', reasonCode: 'cash_disabled' }],
+    ['el pedido ya está pagado', { order: { ...qrOrder, payment_status: 'paid' } }, { result: 'not_switchable', reasonCode: 'already_paid' }],
+    ['no hay pedido activo', { order: undefined }, { result: 'not_found' }],
+    ['el último pedido es otro', { order: { ...qrOrder, id: 'order-2' } }, { result: 'stale_order', currentOrderId: 'order-2' }],
+  ])('no toca el QR cuando %s', async (_caso, opts, expected) => {
+    const { service, qrPayments, ordersUpdate } = setup(opts);
+    await expect(service.switchToCash(dto, 'whatsapp')).resolves.toEqual(expected);
+    expect(qrPayments.retireForReplacedOrder).not.toHaveBeenCalled();
+    expect(ordersUpdate.set).not.toHaveBeenCalled();
   });
 });

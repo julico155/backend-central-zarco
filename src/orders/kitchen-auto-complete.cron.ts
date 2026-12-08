@@ -33,6 +33,10 @@ export class KitchenAutoCompleteCron {
       if (completed > 0) {
         this.logger.log(`Cierre de jornada: ${completed} pedidos pendientes pasados a delivered.`);
       }
+      const abandoned = await this.orders.cancelAbandonedOrders(cutoff);
+      if (abandoned > 0) {
+        this.logger.log(`Cierre de jornada: ${abandoned} pedidos sin terminar cancelados.`);
+      }
     } catch (error) {
       this.logger.error(`autoCompletePendingKitchenOrders falló: ${(error as Error).message}`);
     } finally {

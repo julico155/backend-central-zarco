@@ -542,7 +542,7 @@ export class QrPaymentsService {
    * banco lo confirma: si no (p.ej. porque se pagó en ese instante) queda `pending` y el polling lo sigue mirando, así
    * un pago sobre el pedido viejo llega a staff como `paid_unapplied` en vez de perderse.
    */
-  async retireForReplacedOrder(orderId: string): Promise<void> {
+  async retireForReplacedOrder(orderId: string): Promise<boolean> {
     const charges = await this.db
       .selectFrom('bank_qr_charges')
       .select(['id', 'qr_id'])
@@ -550,11 +550,13 @@ export class QrPaymentsService {
       .where('status', '=', 'pending')
       .execute();
 
+    let allRetired = true;
     for (const charge of charges) {
       try {
         await this.baneco.cancelQR(charge.qr_id);
       } catch (error) {
         this.logger.warn(`cancelQR falló al reemplazar el pedido ${orderId}: ${(error as Error).message}`);
+        allRetired = false;
         continue;
       }
       await this.db
@@ -563,6 +565,8 @@ export class QrPaymentsService {
         .where('id', '=', charge.id)
         .execute();
     }
+    // `true` = ya no queda ningún QR cobrable de este pedido.
+    return allRetired;
   }
 
   /** Best-effort: cancelar el QR bancario cuando el pedido se cancela por afuera. No bloquea la cancelación del pedido. */

@@ -19,6 +19,7 @@ import {
 import { normalizePhone } from '../customers/normalize-phone';
 import { CreateOrderReplacementDto } from './dto/create-order-replacement.dto';
 import { AppendOrderNoteDto } from './dto/append-order-note.dto';
+import { SwitchToCashDto } from './dto/switch-to-cash.dto';
 
 export type ReplaceableOrderResult =
   | { result: 'no_order' }
@@ -49,6 +50,14 @@ export type CreateReplacementResult =
   /** dto.orderId no es el último pedido activo de WhatsApp del cliente — la sesión/CTA quedó vieja. */
   | { result: 'stale_order'; currentOrderId: string }
   | { result: 'not_replaceable'; reasonCode: ReplaceableReasonCode };
+
+export type SwitchToCashResult =
+  | { result: 'switched' }
+  | { result: 'not_found' }
+  | { result: 'stale_order'; currentOrderId: string }
+  | { result: 'not_switchable'; reasonCode: ReplaceableReasonCode | 'cash_disabled' }
+  /** El banco no confirmó la anulación: el QR sigue vigente y el pedido queda como estaba. */
+  | { result: 'qr_not_annulled' };
 
 const REPLACEMENT_ENDPOINT = 'POST /internal/agent/orders/replacements';
 const NOTE_ENDPOINT = 'POST /internal/agent/orders/notes';
@@ -231,6 +240,72 @@ export class OrderReplacementService {
         );
     }
     return { httpStatus: outcome.status, body: outcome.body };
+  }
+
+  /**
+   * El cliente deja de pagar con QR y paga en efectivo, sobre el MISMO pedido (conserva número, ubicación y envío).
+   * Nunca quedan las dos formas de cobro vivas: primero el banco confirma la anulación del QR y recién entonces el
+   * pedido pasa a efectivo. Repetir la llamada sobre un pedido ya cambiado responde `switched` sin volver a avisar.
+   */
+  async switchToCash(dto: SwitchToCashDto, channel: OrderChannel): Promise<SwitchToCashResult> {
+    const settings = await this.operationalSettings.getRow();
+    const phone = normalizePhone(dto.customerPhone, { assumeInternational: true });
+    const customer = await this.db.selectFrom('customers').select('id').where('phone', '=', phone).executeTakeFirst();
+    if (!customer) return { result: 'not_found' };
+
+    const current = await this.findActiveOrder(this.db, customer.id, channel);
+    if (!current) return { result: 'not_found' };
+    if (current.id !== dto.orderId) return { result: 'stale_order', currentOrderId: current.id };
+    if (current.payment_method === 'cash' && current.payment_status === 'unpaid') return { result: 'switched' };
+    if (settings.cash_enabled === false) return { result: 'not_switchable', reasonCode: 'cash_disabled' };
+    if (current.payment_method !== 'qr') return { result: 'not_switchable', reasonCode: 'operational' };
+
+    // Última mirada al banco: si el cliente acaba de pagar, el pago se aplica ahora y no se cambia nada.
+    await this.resolvePendingCharges(current.id);
+    const before = await this.findActiveOrder(this.db, customer.id, channel);
+    if (!before || before.id !== current.id) return { result: 'not_found' };
+    const check = checkReplaceable(
+      { status: before.status, paymentStatus: before.payment_status },
+      await this.loadMoneySignals(this.db, before.id),
+    );
+    if (!check.ok) return { result: 'not_switchable', reasonCode: check.reasonCode };
+
+    if (!(await this.qrPayments.retireForReplacedOrder(before.id))) return { result: 'qr_not_annulled' };
+
+    const outcome = await this.db.transaction().execute(async (trx) => {
+      const locked = await this.findActiveOrder(trx, customer.id, channel, { forUpdate: true });
+      if (!locked || locked.id !== dto.orderId) return { result: 'not_found' as const };
+      const recheck = checkReplaceable(
+        { status: locked.status, paymentStatus: locked.payment_status },
+        await this.loadMoneySignals(trx, locked.id),
+      );
+      if (!recheck.ok) return { result: 'not_switchable' as const, reasonCode: recheck.reasonCode };
+
+      const now = new Date();
+      await trx
+        .updateTable('orders')
+        .set({ payment_method: 'cash', updated_at: now })
+        .where('id', '=', locked.id)
+        .execute();
+      // El intento de pago por QR se cierra sin tocar `payment_status`: no hubo un pago rechazado, hubo un cambio.
+      await trx
+        .updateTable('payment_attempts')
+        .set({ review_status: 'rejected', reviewed_at: now, updated_at: now })
+        .where('order_id', '=', locked.id)
+        .where('review_status', '=', 'pending_review')
+        .execute();
+      return { result: 'switched' as const, confirmed: locked.status === 'confirmed' };
+    });
+    if (outcome.result !== 'switched') return outcome;
+
+    // Mismos avisos que un pedido que nació en efectivo (cliente y reparto). Si todavía falta la ubicación o la
+    // cotización, salen cuando se complete.
+    if (outcome.confirmed) {
+      this.orders
+        .sendQrConfirmationAfterQuote(dto.orderId)
+        .catch((error: Error) => this.logger.warn(`Aviso de efectivo falló para ${dto.orderId}: ${error.message}`));
+    }
+    return { result: 'switched' };
   }
 
   private async resolvePendingCharges(orderId: string): Promise<void> {

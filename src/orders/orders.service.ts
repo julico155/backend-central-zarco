@@ -1610,6 +1610,8 @@ export class OrdersService {
           .set({ status: 'cancelled', status_updated_by: 'system', updated_at: new Date() })
           .where('id', '=', order.id)
           .where('payment_status', '=', 'unpaid')
+          // Si el cliente cambió de QR a efectivo mientras tanto, ya no es el pedido que había que vencer.
+          .where('payment_method', '=', order.payment_method)
           .where('status', 'in', cancellable);
         // En efectivo, si la ubicación entró mientras tanto el pedido ya está confirmado: no se toca.
         if (order.payment_method === 'cash') {
@@ -1641,6 +1643,49 @@ export class OrdersService {
       }
     }
     return expired;
+  }
+
+  /**
+   * Fin de jornada para lo que NUNCA se terminó de armar (sin ubicación o sin cotización de envío). El vencimiento por
+   * TTL no toca un efectivo que ya tiene ubicación y el cierre de abajo no mira `awaiting_location`, así que sin esto
+   * quedaba vivo para siempre y el cliente no podía volver a pedir otro día. Se cancela, no se da por entregado.
+   */
+  async cancelAbandonedOrders(cutoff: Date): Promise<number> {
+    const cancelled = await this.db
+      .updateTable('orders')
+      .set({ status: 'cancelled', status_updated_by: 'system:auto-close', updated_at: new Date() })
+      .where('status', 'in', ['draft', 'awaiting_location'])
+      .where('channel', '!=', 'pos')
+      .where('payment_status', 'in', ['unpaid', 'rejected'])
+      .where('cash_confirmed_at', 'is', null)
+      .where('split_cash_confirmed_at', 'is', null)
+      .where('created_at', '<', cutoff)
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom('bank_qr_charges')
+              .select('bank_qr_charges.id')
+              .whereRef('bank_qr_charges.order_id', '=', 'orders.id')
+              .where((cb) =>
+                cb.or([
+                  cb('bank_qr_charges.status', 'in', ['confirmed', 'paid_unapplied']),
+                  cb('bank_qr_charges.paid_detected_at', 'is not', null),
+                ]),
+              ),
+          ),
+        ),
+      )
+      .returning(['id', 'payment_method'])
+      .execute();
+
+    for (const order of cancelled) {
+      if (order.payment_method === 'cash') continue;
+      await this.qrPayments
+        .cancelForOrder(order.id)
+        .catch((error: Error) => this.logger.warn(`No se pudo anular el QR de ${order.id}: ${error.message}`));
+    }
+    return cancelled.length;
   }
 
   /**

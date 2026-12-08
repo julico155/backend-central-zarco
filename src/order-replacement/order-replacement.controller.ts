@@ -8,6 +8,7 @@ import { OrderChannel } from '../database/types';
 import { OrderReplacementService } from './order-replacement.service';
 import { CreateOrderReplacementDto } from './dto/create-order-replacement.dto';
 import { AppendOrderNoteDto } from './dto/append-order-note.dto';
+import { SwitchToCashDto } from './dto/switch-to-cash.dto';
 
 /**
  * api_client -> canal. "Modificar mi pedido" existe para los 2 canales que
@@ -50,6 +51,12 @@ export class OrderReplacementController {
   appendNote(@Body() dto: AppendOrderNoteDto, @ApiClient() apiClient: string) {
     const channel = this.resolveChannel(apiClient);
     return this.replacement.appendNote(dto, apiClient, channel);
+  }
+
+  @Post('orders/switch-to-cash')
+  @HttpCode(200)
+  switchToCash(@Body() dto: SwitchToCashDto, @ApiClient() apiClient: string) {
+    return this.replacement.switchToCash(dto, this.resolveChannel(apiClient));
   }
 
   @Post('orders/replacements')
