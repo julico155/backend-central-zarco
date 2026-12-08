@@ -46,9 +46,12 @@ Contrato de la plataforma: `smarky-delivery-platform/docs/openapi.yaml`.
    monitor del POS); `delivered` → `delivered` (+ `delivered_at`).
    **`cancelled`/`failed` NO cancelan el pedido** (ya está pagado): se guarda el estado,
    se avisa una vez al grupo de reparto y el pedido vuelve a los repartidores propios.
-6. Efectivo: la plataforma se usa también para pedidos en efectivo, pero Zarco **no toca**
-   `cash_confirmed_at` ni `payment_status` al entregar. El cobro sigue siendo un proceso
-   humano (la moto le paga al cajero) y el cuadre de motos no cambia.
+6. Efectivo: cuando la plataforma informa `delivered`, el pedido en efectivo pasa a
+   `payment_status='paid'` (+ `cash_confirmed_at`) y entra en los reportes de ventas. Con
+   cualquier otro estado sigue impago, igual que un pedido cancelado o una entrega que la
+   plataforma ya había soltado. No se ata a una sesión de caja: la moto le sigue pagando al
+   cajero y el cuadre de motos no cambia. Si no se cobró, se revierte con
+   `POST /orders/:id/cash/cancel`.
 7. `GET /internal/agent/orders/tracking?customerPhone=` (solo con bearer de servicio):
    link y estado del pedido en curso, para el agente. Nunca devuelve el código.
 

@@ -87,7 +87,7 @@ export class SmarkyWebhookService {
 
       const locked = await trx
         .selectFrom('orders')
-        .select(['status', 'smarky_delivery_status'])
+        .select(['status', 'smarky_delivery_status', 'payment_method', 'payment_status'])
         .where('id', '=', order.id)
         .forUpdate()
         .executeTakeFirstOrThrow();
@@ -97,6 +97,15 @@ export class SmarkyWebhookService {
         isTerminalDeliveryStatus(locked.smarky_delivery_status) && !isTerminalDeliveryStatus(delivery.status);
       const nextOrderStatus = keepDeliveryStatus ? null : orderStatusForDelivery(delivery.status, locked.status);
       const now = new Date();
+      // Efectivo contra entrega: el seguimiento manda. Solo un `delivered` de la plataforma lo da por cobrado,
+      // aunque el pedido ya figure entregado (cocina o cierre automático). Igual que con los repartidores
+      // propios, no se ata a una sesión de caja.
+      const confirmsCash =
+        delivery.status === 'delivered' &&
+        !isAbandonedDeliveryStatus(locked.smarky_delivery_status) &&
+        locked.status !== 'cancelled' &&
+        locked.payment_method === 'cash' &&
+        locked.payment_status !== 'paid';
 
       await trx
         .updateTable('orders')
@@ -106,6 +115,7 @@ export class SmarkyWebhookService {
           ...(keepDeliveryStatus ? {} : { smarky_delivery_status: delivery.status }),
           ...(nextOrderStatus ? { status: nextOrderStatus, status_updated_by: 'smarky' } : {}),
           ...(nextOrderStatus === 'delivered' ? { delivered_at: now } : {}),
+          ...(confirmsCash ? { payment_status: 'paid' as const, cash_confirmed_at: now } : {}),
           // Para que el monitor de delivery del POS muestre quién lo lleva y desde cuándo; no asigna
           // delivery_driver_id, así que no entra en las pantallas de los repartidores propios.
           ...(nextOrderStatus === 'out_for_delivery'

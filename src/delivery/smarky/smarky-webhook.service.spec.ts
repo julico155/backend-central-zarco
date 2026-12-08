@@ -31,7 +31,7 @@ function firmar(body: Buffer, secret = SECRETO, t = AHORA / 1000) {
   return `t=${t},v1=${signSmarkyPayload(secret, t, body)}`;
 }
 
-function crearServicio(opciones: { pedido?: { status: string; smarky_delivery_status: string | null } | null } = {}) {
+function crearServicio(opciones: { pedido?: { status: string; smarky_delivery_status: string | null; payment_method?: string; payment_status?: string } | null } = {}) {
   const pedido = opciones.pedido === undefined ? { status: 'preparing', smarky_delivery_status: 'assigned' } : opciones.pedido;
   const vistos = new Set<string>();
   const actualizaciones: Array<Record<string, unknown>> = [];
@@ -214,5 +214,55 @@ describe('SmarkyWebhookService — entrega abandonada y entregada', () => {
     notifyNow.mockRejectedValue(new Error('telegram caído'));
     const body = evento('failed');
     await expect(service.handle(body, firmar(body), AHORA)).resolves.toBe('processed');
+  });
+});
+
+describe('SmarkyWebhookService — cobro en efectivo según el seguimiento', () => {
+  const efectivo = {
+    status: 'out_for_delivery',
+    smarky_delivery_status: 'in_transit',
+    payment_method: 'cash',
+    payment_status: 'unpaid',
+  };
+
+  async function recibir(status: string, pedido: typeof efectivo) {
+    const { service, actualizaciones } = crearServicio({ pedido });
+    const body = evento(status);
+    await service.handle(body, firmar(body), AHORA);
+    return actualizaciones[0];
+  }
+
+  it('delivered marca pagado el pedido en efectivo, sin atarlo a una caja', async () => {
+    const cambios = await recibir('delivered', efectivo);
+    expect(cambios).toMatchObject({ status: 'delivered', payment_status: 'paid' });
+    expect(cambios.cash_confirmed_at).toBeInstanceOf(Date);
+    expect(cambios).not.toHaveProperty('register_session_id');
+  });
+
+  it('marca pagado aunque el pedido ya estuviera como entregado (cierre automático o cocina)', async () => {
+    const cambios = await recibir('delivered', { ...efectivo, status: 'delivered' });
+    expect(cambios).toMatchObject({ payment_status: 'paid' });
+    expect(cambios).not.toHaveProperty('status');
+  });
+
+  it.each(['searching', 'assigned', 'at_restaurant', 'in_transit', 'failed', 'cancelled'])(
+    'con la entrega en %s el pedido en efectivo sigue sin pagar',
+    async (status) => {
+      const cambios = await recibir(status, { ...efectivo, status: 'ready', smarky_delivery_status: 'assigned' });
+      expect(cambios).not.toHaveProperty('payment_status');
+      expect(cambios).not.toHaveProperty('cash_confirmed_at');
+    },
+  );
+
+  it.each([
+    ['un pedido cancelado', { status: 'cancelled' }],
+    ['una entrega que la plataforma ya había soltado', { smarky_delivery_status: 'failed' }],
+    ['un pedido ya pagado', { payment_status: 'paid' }],
+    ['un pedido por QR', { payment_method: 'qr' }],
+    ['un pago dividido', { payment_method: 'split' }],
+  ])('delivered no toca el cobro de %s', async (_caso, cambio) => {
+    const cambios = await recibir('delivered', { ...efectivo, ...cambio });
+    expect(cambios).not.toHaveProperty('payment_status');
+    expect(cambios).not.toHaveProperty('cash_confirmed_at');
   });
 });
