@@ -483,7 +483,17 @@ export interface SmarkyWebhookEventsTable {
   received_at: Generated<Date>;
 }
 
+/** Precio por mensaje de Meta, por el mes desde el que rige. */
+export interface MessagingRatesTable {
+  effective_month: string;
+  rate_usd: ColumnType<string, number, number>;
+  usd_to_bob: ColumnType<string | null, number | null, number | null>;
+  updated_by: string;
+  updated_at: Timestamp;
+}
+
 export interface Database {
+  messaging_rates: MessagingRatesTable;
   categories: CategoriesTable;
   products: ProductsTable;
   product_complements: ProductComplementsTable;

@@ -15,6 +15,15 @@ export interface AppConfig {
     baseUrl: string;
     authToken: string;
   };
+  /** Tarifas para pasar el contador de mensajes de Meta a dinero. `null` = sin configurar, no se muestra monto. */
+  messagingBilling: {
+    /** USD por mensaje de servicio, utilidad o autenticación. */
+    rateUsd: number | null;
+    /** USD por mensaje de marketing. */
+    marketingRateUsd: number | null;
+    /** Bs que cuesta cada USD al pagar la factura de Meta. */
+    usdToBob: number | null;
+  };
   jwt: {
     secret: string;
     expiresIn: string;
@@ -116,6 +125,11 @@ function parseAiTestPhones(raw: string | undefined): string[] {
     .map((phone) => normalizePhone(phone, { assumeInternational: true }));
 }
 
+function positiveNumber(raw: string | undefined): number | null {
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
 function requiredEnv(name: 'DATABASE_URL' | 'JWT_SECRET'): string {
   const value = process.env[name];
   if (!value || !value.trim()) {
@@ -134,6 +148,11 @@ export default (): AppConfig => ({
   gateway: {
     baseUrl: process.env.GATEWAY_BASE_URL ?? '',
     authToken: process.env.GATEWAY_AUTH_TOKEN ?? '',
+  },
+  messagingBilling: {
+    rateUsd: positiveNumber(process.env.MESSAGING_RATE_USD),
+    marketingRateUsd: positiveNumber(process.env.MESSAGING_RATE_MARKETING_USD),
+    usdToBob: positiveNumber(process.env.MESSAGING_USD_TO_BOB),
   },
   jwt: {
     secret: requiredEnv('JWT_SECRET'),

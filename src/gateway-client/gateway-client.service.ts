@@ -107,6 +107,17 @@ export interface WhatsappMessageResult {
   externalMessageId: string;
 }
 
+/** Conteo que lleva el agente a partir de los avisos de Kapso. Sin montos: la tarifa es de Central. */
+export interface MessagingUsageCounts {
+  month: string;
+  delivered: number;
+  billable: number;
+  billableMarketing: number;
+  free: number;
+  unknown: number;
+  countingSince: string | null;
+}
+
 /** Igual mensaje que antes (mismo .message), con el status HTTP adjunto para no tener que parsear texto de log. */
 export class GatewayCallError extends Error {
   constructor(message: string, readonly status: number) {
@@ -165,6 +176,20 @@ export class GatewayClientService {
       withNotificationId(payload, notificationId),
       notificationId,
     );
+  }
+
+  /** Solo lectura. Con tope de tiempo: la pantalla de mostrador no puede quedar esperando al agente. */
+  async getMessagingUsage(month?: string): Promise<MessagingUsageCounts> {
+    const { baseUrl, authToken } = this.config.get('gateway', { infer: true });
+    const path = `/gateway/messaging/usage${month ? `?month=${encodeURIComponent(month)}` : ''}`;
+    const response = await fetch(`${baseUrl}${path}`, {
+      headers: { authorization: `Bearer ${authToken}` },
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!response.ok) {
+      throw new GatewayCallError(`Gateway call failed: GET ${path} -> ${response.status}`, response.status);
+    }
+    return (await response.json()) as MessagingUsageCounts;
   }
 
   private async post<T = void>(path: string, body: unknown, idempotencyKey?: string): Promise<T> {

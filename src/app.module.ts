@@ -24,6 +24,7 @@ import { DeliveryDriversModule } from './delivery-drivers/delivery-drivers.modul
 import { AgentLocationsModule } from './agent-locations/agent-locations.module';
 import { OrderReplacementModule } from './order-replacement/order-replacement.module';
 import { OrderQueueModule } from './order-queue/order-queue.module';
+import { MessagingUsageModule } from './messaging-usage/messaging-usage.module';
 
 @Module({
   imports: [
@@ -51,6 +52,7 @@ import { OrderQueueModule } from './order-queue/order-queue.module';
     AgentLocationsModule,
     OrderReplacementModule,
     OrderQueueModule,
+    MessagingUsageModule,
   ],
 })
 export class AppModule {}
