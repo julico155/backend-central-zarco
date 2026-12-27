@@ -18,7 +18,7 @@ export interface JwtPayload {
 
 export interface LoginResponse {
   accessToken: string;
-  user: { id: string; username: string; role: DashboardUserRole };
+  user: { id: string; username: string; role: DashboardUserRole; canPrint: boolean };
 }
 
 export interface StaffUserResponse {
@@ -62,10 +62,15 @@ export class AuthService {
     const passwordMatches = await bcrypt.compare(dto.password, user.password_hash);
     if (!passwordMatches) throw invalidCredentials();
 
-    const payload: JwtPayload = { sub: user.id, username: user.username, role: user.role };
+    // `support` entra como admin (mismos permisos, sin tocar ningún guard) y lo
+    // único que cambia es que el POS no imprime en su sesión.
+    const role = user.role === 'support' ? 'admin' : user.role;
+    const canPrint = user.role !== 'support';
+
+    const payload: JwtPayload = { sub: user.id, username: user.username, role };
     const accessToken = await this.jwt.signAsync(payload);
 
-    return { accessToken, user: { id: user.id, username: user.username, role: user.role } };
+    return { accessToken, user: { id: user.id, username: user.username, role, canPrint } };
   }
 
   /**

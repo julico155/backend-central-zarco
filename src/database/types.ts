@@ -445,7 +445,7 @@ export interface OrderQueueEntriesTable {
   used_at: Timestamp | null;
 }
 
-export type DashboardUserRole = 'admin' | 'kitchen' | 'cashier' | 'delivery';
+export type DashboardUserRole = 'admin' | 'kitchen' | 'cashier' | 'delivery' | 'support';
 
 export interface DashboardUsersTable {
   id: Generated<string>;
