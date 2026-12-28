@@ -36,6 +36,7 @@ function crear(opciones: {
   proveedor?: 'smarky' | 'internal';
   /** Por defecto false (como en producción): sin código de entrega. */
   requerirCodigo?: boolean;
+  subtotalLinea?: string;
 }) {
   const actualizaciones: Array<Record<string, unknown>> = [];
   const db = {
@@ -46,7 +47,7 @@ function crear(opciones: {
       b.where = () => b;
       b.orderBy = () => b;
       b.execute = async () =>
-        tabla === 'order_items' ? [{ product_name_snapshot: 'Hamburguesa', quantity: 2, excluded_complements: ['tomate'] }] : [];
+        tabla === 'order_items' ? [{ product_name_snapshot: 'Hamburguesa', quantity: 2, excluded_complements: ['tomate'], subtotal: opciones.subtotalLinea }] : [];
       b.executeTakeFirst = async () =>
         tabla === 'orders'
           ? { ...pedidoListo, ...opciones.pedido }
@@ -341,5 +342,81 @@ describe('mensaje de seguimiento', () => {
     expect(toE164('+591 7123-4567')).toBe('+59171234567');
     expect(toE164('123')).toBeNull();
     expect(toE164(null)).toBeNull();
+  });
+});
+
+describe('desglose del pedido en el mensaje de seguimiento', () => {
+  const resumen = {
+    lines: [
+      { name: 'Lomito', quantity: 2, subtotal: 40, details: ['Sin tomate', 'Extra: Huevo'] },
+      { name: 'Combo Familiar', quantity: 1, subtotal: 80, details: ['2x Trancapecho, 1x Coca Cola'] },
+    ],
+    foodAmount: 120,
+    deliveryAmount: 12,
+    totalAmount: 132,
+    paymentMethod: 'cash',
+    deliveryFeePaid: false,
+    note: 'Extra salsa\nTocar el timbre',
+  };
+  const armar = (summary: typeof resumen) =>
+    buildTrackingMessage({ orderNumber: 'ORD-154', trackingUrl: 'https://s.test/seguir/x', deliveryCode: null, summary });
+
+  it('lista productos, combos, totales y el cobro en efectivo, después del link', () => {
+    expect(armar(resumen)).toBe(
+      [
+        '¡Listo! Tenemos tu pedido ORD-154 confirmado y ya pasa a cocina 🙌',
+        '',
+        '*Sigue tu pedido, mira por dónde va tu Delivery AQUÍ*: https://s.test/seguir/x',
+        '',
+        '🧾 *Tu pedido*',
+        '• 2x Lomito — Bs 40',
+        '   _Sin tomate_',
+        '   _Extra: Huevo_',
+        '• 1x Combo Familiar — Bs 80',
+        '   _2x Trancapecho, 1x Coca Cola_',
+        '',
+        'Comida: Bs 120',
+        'Envío: Bs 12',
+        '*Total: Bs 132*',
+        '💵 Pagas Bs 132 en efectivo al recibir',
+        '',
+        '📝 Nota: Extra salsa, Tocar el timbre',
+      ].join('\n'),
+    );
+  });
+
+  it('con QR aclara que al repartidor solo se le paga el envío, salvo que ya esté pagado', () => {
+    const qr = armar({ ...resumen, paymentMethod: 'qr' });
+    expect(qr).toContain('✅ Comida pagada por QR');
+    expect(qr).toContain('🛵 Al repartidor le pagas solo el envío: Bs 12');
+    expect(qr).not.toContain('efectivo');
+
+    const todoPagado = armar({ ...resumen, paymentMethod: 'qr', deliveryFeePaid: true });
+    expect(todoPagado).toContain('✅ Envío pagado');
+    expect(todoPagado).not.toContain('Al repartidor');
+  });
+
+  it('si el desglose no entra en un mensaje de WhatsApp sale solo el link', () => {
+    const texto = armar({ ...resumen, note: 'x'.repeat(4100) });
+    expect(texto).not.toContain('Tu pedido');
+    expect(texto).toContain('https://s.test/seguir/x');
+  });
+
+  it('con un subtotal de línea ilegible manda el link sin cifras rotas', async () => {
+    // El doble de `order_items` no trae `subtotal`.
+    const { service, enviar } = crear({ pedido: { total_amount: '97.50', delivery_base_amount: '12', delivery_surcharge_amount: '0' } });
+    await service.dispatchForOrder(ID_PEDIDO);
+    expect(enviar.mock.calls[0][0].text).not.toContain('NaN');
+    expect(enviar.mock.calls[0][0].text).not.toContain('Tu pedido');
+  });
+
+  it('el pedido enviado al cliente lleva el desglose', async () => {
+    const { service, enviar } = crear({
+      pedido: { total_amount: '97.50', delivery_base_amount: '12', delivery_surcharge_amount: '0' },
+      subtotalLinea: '85.50',
+    });
+    await service.dispatchForOrder(ID_PEDIDO);
+    expect(enviar.mock.calls[0][0].text).toContain('• 2x Hamburguesa — Bs 85.50');
+    expect(enviar.mock.calls[0][0].text).toContain('*Total: Bs 97.50*');
   });
 });

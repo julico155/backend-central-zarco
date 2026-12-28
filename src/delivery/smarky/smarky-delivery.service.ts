@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Kysely } from 'kysely';
+import { Kysely, Selectable } from 'kysely';
 import { AppConfig } from '../../config/configuration';
 import { KYSELY } from '../../database/database.module';
 import { Database } from '../../database/types';
@@ -9,7 +9,7 @@ import { GatewayClientService } from '../../gateway-client/gateway-client.servic
 import { NotificationsOutService } from '../../notifications-out/notifications-out.service';
 import { SmarkyApiError, SmarkyClient } from './smarky-client';
 import { buildSmarkyOrderDetails } from './smarky-order-details';
-import { buildTrackingMessage, toE164 } from './smarky-messages';
+import { buildTrackingMessage, toE164, TrackingSummary } from './smarky-messages';
 import { isAbandonedDeliveryStatus } from './smarky-status';
 import { SmarkyDeliveryCreated } from './smarky.types';
 
@@ -127,7 +127,7 @@ export class SmarkyDeliveryService implements OnModuleInit {
 
     const orderItems = await this.db
       .selectFrom('order_items')
-      .select(['product_name_snapshot', 'quantity', 'excluded_complements'])
+      .select(['product_name_snapshot', 'quantity', 'excluded_complements', 'subtotal', 'extras'])
       .where('order_id', '=', orderId)
       .orderBy('created_at')
       .execute();
@@ -178,9 +178,63 @@ export class SmarkyDeliveryService implements OnModuleInit {
         customerId: order.customer_id,
         orderNumber: shortOrderNumber(order.order_number),
         delivery: created,
+        summary: await this.loadSummary(order, orderItems),
       });
     }
     return 'dispatched';
+  }
+
+  /** Nunca lanza: la entrega ya está pedida y el cliente tiene que recibir el link aunque esto falle. */
+  private async loadSummary(
+    order: Selectable<Database['orders']>,
+    items: Pick<Selectable<Database['order_items']>, 'product_name_snapshot' | 'quantity' | 'excluded_complements' | 'subtotal' | 'extras'>[],
+  ): Promise<TrackingSummary | null> {
+    try {
+      const promotions = await this.db
+        .selectFrom('order_promotions')
+        .select(['promotion_name_snapshot', 'combo_quantity', 'subtotal', 'components_snapshot'])
+        .where('order_id', '=', order.id)
+        .execute();
+      const lines = [
+        ...items.map((item) => {
+          const excluded = (item.excluded_complements ?? []).filter(Boolean);
+          const extras = (item.extras ?? []).map((e) => (e.quantity > 1 ? `${e.quantity}x ${e.name}` : e.name));
+          return {
+            name: item.product_name_snapshot,
+            quantity: item.quantity,
+            subtotal: Number(item.subtotal),
+            details: [
+              ...(excluded.length > 0 ? [`Sin ${excluded.join(', ')}`] : []),
+              ...(extras.length > 0 ? [`Extra: ${extras.join(', ')}`] : []),
+            ],
+          };
+        }),
+        ...promotions.map((promo) => ({
+          name: promo.promotion_name_snapshot,
+          quantity: promo.combo_quantity,
+          subtotal: Number(promo.subtotal),
+          details: [promo.components_snapshot.map((c) => `${c.quantity}x ${c.name}`).join(', ')].filter(Boolean),
+        })),
+      ];
+      const foodAmount = Number(order.subtotal_amount);
+      const deliveryAmount = Number(order.delivery_base_amount) + Number(order.delivery_surcharge_amount);
+      const totalAmount = Number(order.total_amount);
+      // Antes que un desglose con cifras rotas, mejor ninguno.
+      const amounts = [foodAmount, deliveryAmount, totalAmount, ...lines.map((line) => line.subtotal)];
+      if (lines.length === 0 || !amounts.every(Number.isFinite)) return null;
+      return {
+        lines,
+        foodAmount,
+        deliveryAmount,
+        totalAmount,
+        paymentMethod: order.payment_method,
+        deliveryFeePaid: order.delivery_fee_paid === true,
+        note: order.notes,
+      };
+    } catch (error) {
+      this.logger.warn(`Pedido ${order.id}: no se pudo armar el desglose (${(error as Error).name}).`);
+      return null;
+    }
   }
 
   /**
@@ -191,7 +245,13 @@ export class SmarkyDeliveryService implements OnModuleInit {
    */
   private async sendTrackingMessage(
     client: SmarkyClient,
-    input: { orderId: string; customerId: string; orderNumber: string; delivery: SmarkyDeliveryCreated },
+    input: {
+      orderId: string;
+      customerId: string;
+      orderNumber: string;
+      delivery: SmarkyDeliveryCreated;
+      summary: TrackingSummary | null;
+    },
   ): Promise<void> {
     const needsCode = this.requireDeliveryCode;
     let code: string | null = needsCode ? (input.delivery.deliveryCode ?? null) : null;
@@ -205,6 +265,7 @@ export class SmarkyDeliveryService implements OnModuleInit {
             orderNumber: input.orderNumber,
             trackingUrl: input.delivery.trackingUrl,
             deliveryCode: code,
+            summary: input.summary,
           }),
         });
         return;
@@ -226,6 +287,7 @@ export class SmarkyDeliveryService implements OnModuleInit {
             orderNumber: input.orderNumber,
             trackingUrl: input.delivery.trackingUrl,
             deliveryCode: null,
+            summary: input.summary,
           }),
         },
       });
