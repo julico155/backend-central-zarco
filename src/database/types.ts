@@ -80,6 +80,8 @@ export type OrderStatus =
 export type DeliveryQuoteStatus = 'pending' | 'quoted' | 'pending_manual' | 'failed';
 
 export interface OrdersTable {
+  /** Lo cargó soporte desde el panel de reparto (ver `isSupportOrder`). */
+  loaded_by_support: Generated<boolean>;
   id: Generated<string>;
   /** "Pedido #N" para mostrar/imprimir — reinicia cada apertura de caja, ya NO es único a nivel de base. Lo arma la app, no un default de columna. */
   order_number: string;

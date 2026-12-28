@@ -95,6 +95,7 @@ export class PaymentAttemptsService {
         paymentPaid: effect.paymentPaid,
         deliveryType: effect.deliveryType,
         orderNumber: effect.orderNumber,
+        supportOrder: effect.supportOrder,
       };
     });
 
@@ -110,6 +111,7 @@ export class PaymentAttemptsService {
         result.paymentPaid,
         result.deliveryType,
         result.orderNumber,
+        result.supportOrder,
       );
     }
     return { attempt: result.attempt, won: result.won };
@@ -184,6 +186,7 @@ export class PaymentAttemptsService {
         paymentPaid: effect.paymentPaid,
         deliveryType: effect.deliveryType,
         orderNumber: effect.orderNumber,
+        supportOrder: effect.supportOrder,
       };
     });
 
@@ -195,6 +198,7 @@ export class PaymentAttemptsService {
       result.paymentPaid,
       result.deliveryType,
       result.orderNumber,
+      result.supportOrder,
     );
     return { attempt: result.attempt, won: result.won };
   }
@@ -223,10 +227,12 @@ export class PaymentAttemptsService {
     paymentPaid: boolean;
     deliveryType: OrderDeliveryType;
     orderNumber: string;
+    supportOrder?: boolean;
   }> {
+    // selectAll y no la columna por nombre: si el código llega antes que la migración, el cobro sigue funcionando.
     const current = await trx
       .selectFrom('orders')
-      .select(['register_session_id', 'payment_method', 'split_cash_confirmed_at', 'delivery_type', 'order_number'])
+      .selectAll()
       .where('id', '=', orderId)
       .executeTakeFirstOrThrow();
 
@@ -243,6 +249,7 @@ export class PaymentAttemptsService {
         paymentPaid: false,
         deliveryType: current.delivery_type,
         orderNumber: current.order_number,
+        supportOrder: current.loaded_by_support,
       };
     }
 
@@ -288,6 +295,7 @@ export class PaymentAttemptsService {
       paymentPaid: paymentStatus === 'paid',
       deliveryType: current.delivery_type,
       orderNumber: current.order_number,
+      supportOrder: current.loaded_by_support,
     };
   }
 
@@ -305,6 +313,7 @@ export class PaymentAttemptsService {
     paymentPaid: boolean,
     deliveryType: OrderDeliveryType,
     orderNumber: string,
+    supportOrder?: boolean,
   ): Promise<void> {
     if (!customerId) return;
     try {
@@ -313,7 +322,12 @@ export class PaymentAttemptsService {
           ? {
               customerId,
               messageType: 'payment_confirmed' as const,
-              context: { orderNumber, deliveryType, fullyPaid: paymentPaid },
+              context: {
+                orderNumber,
+                deliveryType,
+                fullyPaid: paymentPaid,
+                ...(supportOrder ? { supportOrder: true as const } : {}),
+              },
             }
           : {
               customerId,
@@ -340,8 +354,9 @@ export class PaymentAttemptsService {
     paymentPaid: boolean,
     deliveryType: OrderDeliveryType,
     orderNumber: string,
+    supportOrder?: boolean,
   ): Promise<void> {
-    await this.notifyCustomerBestEffort(attemptId, customerId, decision, paymentPaid, deliveryType, orderNumber);
+    await this.notifyCustomerBestEffort(attemptId, customerId, decision, paymentPaid, deliveryType, orderNumber, supportOrder);
     if (decision === 'accepted' && paymentPaid) {
       await this.notifyDeliveryBestEffort(orderId);
     }
