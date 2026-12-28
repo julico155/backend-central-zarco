@@ -34,6 +34,7 @@ const baseOrder: OrderResponse = {
 function createService() {
   const notifications = { notifyNow: jest.fn().mockResolvedValue(undefined) };
   const config = { get: jest.fn() };
+  const deliveryNotices = { notifyConfirmed: jest.fn().mockResolvedValue(undefined) };
   const service = new OrdersService(
     {} as never,
     {} as never,
@@ -43,9 +44,9 @@ function createService() {
     {} as never,
     {} as never,
     config as never,
-    {} as never,
+    deliveryNotices as never,
   );
-  return { service, notifications, config };
+  return { service, notifications, config, deliveryNotices };
 }
 
 /** notifyOrderCreated es privado: se llama tal cual lo hace create() tras el commit. */
@@ -165,6 +166,31 @@ describe('OrdersService.notifyOrderCreated', () => {
         },
       },
     });
+  });
+
+  // Regresión: un reemplazo en efectivo que reutiliza la ubicación nace ya cotizado y nunca pasa por
+  // `attachLocation`, así que se quedaba sin pedir moto ni avisar al grupo.
+  it('pide reparto para un delivery en efectivo que nace ya cotizado (reemplazo con la misma ubicación)', async () => {
+    const { service, deliveryNotices } = createService();
+
+    await notifyOrderCreated(service, {
+      ...baseOrder,
+      status: 'confirmed',
+      paymentMethod: 'cash',
+      deliveryQuoteStatus: 'quoted',
+    });
+
+    expect(deliveryNotices.notifyConfirmed).toHaveBeenCalledTimes(1);
+    expect(deliveryNotices.notifyConfirmed).toHaveBeenCalledWith('order-1');
+  });
+
+  it('no pide reparto mientras falta la ubicación ni para un pedido de recojo', async () => {
+    const { service, deliveryNotices } = createService();
+
+    await notifyOrderCreated(service, { ...baseOrder, status: 'awaiting_location', paymentMethod: 'cash' });
+    await notifyOrderCreated(service, { ...baseOrder, status: 'confirmed', deliveryType: 'pickup', paymentMethod: 'cash' });
+
+    expect(deliveryNotices.notifyConfirmed).not.toHaveBeenCalled();
   });
 
   it('a failed gateway on location_request does not throw (best-effort)', async () => {

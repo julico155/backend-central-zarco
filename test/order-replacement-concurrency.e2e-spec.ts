@@ -11,7 +11,7 @@ import { OrderReplacementService } from '../src/order-replacement/order-replacem
 import { createTestDb, describeIfDb } from './utils/test-db';
 
 const noop = { notifyNow: async () => undefined } as never;
-const noopDeliveryNotices = { notifyConfirmed: async () => undefined } as never;
+const noopDeliveryNotices = { notifyConfirmed: async () => undefined, notifyReplaced: async () => undefined } as never;
 const alwaysOpen = { getRow: async () => ({ business_opens_hour: 0, business_closes_hour: 23 }) } as never;
 const config = { get: () => 10 } as unknown as ConfigService<AppConfig, true>;
 
@@ -62,6 +62,7 @@ describeIfDb('OrderReplacementService vs PaymentAttemptsService (integración, c
       { isOpen: async () => true } as never, // el gate de horario/caja de createReplacement, no el de decide()
       orders,
       { resolveCharge: async () => undefined, retireForReplacedOrder: async () => undefined } as never,
+      noopDeliveryNotices,
     );
 
     const existingOpen = await db

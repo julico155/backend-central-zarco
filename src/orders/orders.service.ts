@@ -376,6 +376,9 @@ export class OrdersService {
     }
 
     await this.sendQrConfirmation(order);
+    // Un delivery que llega acá ya cotizado (reemplazo que reutiliza la ubicación) no pasa por `attachLocation`: sin
+    // esto un pedido en efectivo nunca llega a reparto. Con QR sin pagar `notifyConfirmed` no hace nada.
+    if (order.deliveryType === 'delivery') await this.deliveryNotices.notifyConfirmed(order.id);
   }
 
   /**

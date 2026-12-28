@@ -59,6 +59,8 @@ function createService(opts: {
     ...opts.qrPayments,
   };
 
+  const deliveryNotices = { notifyReplaced: jest.fn().mockResolvedValue(undefined) };
+
   const service = new OrderReplacementService(
     db as never,
     idempotency as never,
@@ -66,8 +68,9 @@ function createService(opts: {
     cashRegister as never,
     orders as never,
     qrPayments as never,
+    deliveryNotices as never,
   );
-  return { service, trx, orders, qrPayments };
+  return { service, trx, orders, qrPayments, deliveryNotices };
 }
 
 describe('OrderReplacementService.resolveReplaceable', () => {
@@ -262,6 +265,28 @@ describe('OrderReplacementService.createReplacement', () => {
     expect(result).toEqual({ httpStatus: 409, body: { result: 'not_replaceable', reasonCode: 'already_paid' } });
     expect(trx.updateTable).not.toHaveBeenCalled();
     expect(orders.createOrderInTransaction).not.toHaveBeenCalled();
+  });
+
+  it('avisa al grupo de reparto del cambio de número, solo si el reemplazo se hizo', async () => {
+    const order = { id: 'order-1', customer_id: 'customer-1', status: 'confirmed', payment_status: 'unpaid', delivery_type: 'delivery', delivery_latitude: -17.78, delivery_longitude: -63.18 };
+    const build = (paymentStatus: string) =>
+      createService({
+        dbSelectFrom: tableRouter({}),
+        trxSelectFrom: tableRouter({
+          customers: chain(customer),
+          orders: chain({ ...order, payment_status: paymentStatus }),
+          bank_qr_charges: chain([]),
+          payment_attempts: chain([]),
+        }),
+      });
+
+    const replaced = build('unpaid');
+    await replaced.service.createReplacement({ ...dto, paymentMethod: 'cash' }, 'idem-1', 'whatsapp-gateway', 'whatsapp');
+    expect(replaced.deliveryNotices.notifyReplaced).toHaveBeenCalledWith('order-1', 'new-order');
+
+    const rejected = build('paid');
+    await rejected.service.createReplacement(dto, 'idem-2', 'whatsapp-gateway', 'whatsapp');
+    expect(rejected.deliveryNotices.notifyReplaced).not.toHaveBeenCalled();
   });
 
   it('rejects a rejected/pending_review payment_status too, not just paid', async () => {

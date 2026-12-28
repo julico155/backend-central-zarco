@@ -3,8 +3,15 @@ import { Kysely } from 'kysely';
 import { KYSELY } from '../database/database.module';
 import { Database, OrderPromotionComponentSnapshot } from '../database/types';
 import { SmarkyDeliveryService } from '../delivery/smarky/smarky-delivery.service';
+import { isAbandonedDeliveryStatus } from '../delivery/smarky/smarky-status';
 import { NotificationsOutService } from '../notifications-out/notifications-out.service';
-import { buildDeliveryNotice, DeliveryNoticeItem, mergeNoticeItems } from './delivery-notice';
+import {
+  buildCancelledNotice,
+  buildDeliveryNotice,
+  DeliveryNoticeItem,
+  mergeNoticeItems,
+  ReplacedOrder,
+} from './delivery-notice';
 
 @Injectable()
 export class DeliveryNoticesService {
@@ -16,6 +23,82 @@ export class DeliveryNoticesService {
     /** Reparto por la plataforma central (DELIVERY_PROVIDER=smarky). Sin él, o con proveedor interno, todo sigue igual. */
     @Optional() private readonly smarky?: SmarkyDeliveryService,
   ) {}
+
+  /**
+   * Un pedido reemplazó a otro (cambia el número). Lo normal es que lo diga el propio aviso del nuevo (ver
+   * `notifyConfirmed`). Solo si el nuevo todavía no sale al grupo (falta ubicación o pago, o es para recoger) y el
+   * anterior sí se había anunciado, va una línea suelta y se borra aquel mensaje. Best-effort: nunca lanza.
+   */
+  async notifyReplaced(oldOrderId: string, newOrderId: string): Promise<void> {
+    try {
+      const next = await this.db
+        .selectFrom('orders')
+        .select(['order_number', 'delivery_type', 'payment_method', 'delivery_quote_status'])
+        .where('id', '=', newOrderId)
+        .executeTakeFirst();
+      if (!next) return;
+      // Un efectivo ya cotizado sale ahora mismo con su propio aviso.
+      const announcedNow =
+        next.delivery_type === 'delivery' && next.delivery_quote_status === 'quoted' && next.payment_method === 'cash';
+      if (announcedNow) return;
+      const replaced = await this.findReplaced(oldOrderId);
+      if (replaced) {
+        await this.sendCancelledNotice(replaced, newOrderId, next.order_number, next.delivery_type !== 'delivery');
+      }
+    } catch {
+      this.logger.warn(`replacement_notice_failed orderId=${newOrderId}`);
+    }
+  }
+
+  /** Nunca lanza: sin estos datos el aviso del pedido nuevo tiene que salir igual. */
+  private async findReplaced(oldOrderId: string): Promise<(ReplacedOrder & { messageId: string | null }) | null> {
+    try {
+      const [previous, notice] = await Promise.all([
+        this.db
+          .selectFrom('orders')
+          .select(['order_number', 'smarky_delivery_id', 'smarky_delivery_status'])
+          .where('id', '=', oldOrderId)
+          .executeTakeFirst(),
+        this.db
+          .selectFrom('notification_jobs')
+          .select('external_message_id')
+          .where('kind', '=', 'delivery_notice')
+          .where('target_ref', '=', oldOrderId)
+          .where('status', '=', 'sent')
+          .executeTakeFirst(),
+      ]);
+      if (!previous) return null;
+      return {
+        orderNumber: previous.order_number,
+        stillOnPlatform:
+          previous.smarky_delivery_id !== null && !isAbandonedDeliveryStatus(previous.smarky_delivery_status),
+        messageId: notice?.external_message_id ?? null,
+      };
+    } catch {
+      this.logger.warn(`replaced_order_lookup_failed orderId=${oldOrderId}`);
+      return null;
+    }
+  }
+
+  /** Si el grupo nunca supo del anterior y la plataforma no lo tiene, no hay nada que corregir. */
+  private async sendCancelledNotice(
+    replaced: ReplacedOrder & { messageId: string | null },
+    newOrderId: string,
+    newOrderNumber: string,
+    nowPickup: boolean,
+  ): Promise<void> {
+    if (!replaced.messageId && !replaced.stillOnPlatform) return;
+    await this.notifications.notifyNow({
+      channel: 'telegram',
+      kind: 'order_replaced_alert',
+      targetRef: newOrderId,
+      payload: {
+        chatRef: 'delivery-group',
+        text: buildCancelledNotice(replaced, newOrderNumber, nowPickup),
+        ...(replaced.messageId ? { deleteMessageId: replaced.messageId } : {}),
+      },
+    });
+  }
 
   /**
    * Best-effort. Para QR/split, siempre posterior al commit de pago — la
@@ -49,6 +132,7 @@ export class DeliveryNoticesService {
           'orders.delivery_latitude as latitude',
           'orders.delivery_longitude as longitude',
           'orders.delivery_distance_meters as distance_meters',
+          'orders.replaces_order_id as replaces_order_id',
         ])
         .where('orders.id', '=', orderId)
         .executeTakeFirst();
@@ -70,12 +154,17 @@ export class DeliveryNoticesService {
       // Reparto por la plataforma central: si ella toma el pedido, el cliente recibe el link de
       // seguimiento y NO se avisa al grupo de repartidores propios (no se avisa dos veces). Si la
       // plataforma falla o no aplica, sigue el aviso al grupo de siempre para no perder el pedido.
+      const replaced = order.replaces_order_id ? await this.findReplaced(order.replaces_order_id) : null;
       let alsoOnPlatform = false;
       if (this.smarky?.enabled) {
         const dispatch = await this.smarky.dispatchForOrder(orderId);
         if (dispatch === 'dispatched' || dispatch === 'in_progress') {
           // Transición: con SMARKY_NOTIFY_OWN_DRIVERS=true el aviso al grupo sale igual (más una línea).
-          if (!this.smarky.notifyOwnDrivers) return;
+          if (!this.smarky.notifyOwnDrivers) {
+            // El nuevo no se anuncia en el grupo, pero el aviso del anterior no puede quedar ahí.
+            if (replaced) await this.sendCancelledNotice(replaced, orderId, order.order_number, false);
+            return;
+          }
           alsoOnPlatform = true;
         }
       }
@@ -111,6 +200,7 @@ export class DeliveryNoticesService {
         latitude: order.latitude,
         longitude: order.longitude,
         distanceMeters: order.distance_meters,
+        replaced: replaced ?? undefined,
       });
       // Sin link ni código: Telegram es un grupo, no un canal privado con el cliente.
       const text = alsoOnPlatform ? `${notice}\n\nTambién está en la plataforma de reparto.` : notice;
@@ -119,7 +209,11 @@ export class DeliveryNoticesService {
         channel: 'telegram',
         kind: 'delivery_notice',
         targetRef: orderId,
-        payload: { chatRef: 'delivery-group', text },
+        payload: {
+          chatRef: 'delivery-group',
+          text,
+          ...(replaced?.messageId ? { deleteMessageId: replaced.messageId } : {}),
+        },
       });
       this.logger.log(`delivery_notice_queued orderId=${orderId} orderNumber=${order.order_number}`);
     } catch {

@@ -96,6 +96,8 @@ export interface TelegramAlertPayload {
   text: string;
   /** Si se pasa, el gateway edita el mensaje ya enviado en vez de crear uno nuevo. */
   editMessageId?: string;
+  /** Mensaje anterior que el gateway borra tras enviar este (best-effort: si no puede, el envío vale igual). */
+  deleteMessageId?: string;
   buttons?: Array<{ label: string; action: string }>;
 }
 

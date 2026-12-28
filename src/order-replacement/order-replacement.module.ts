@@ -4,11 +4,12 @@ import { OperationalSettingsModule } from '../operational-settings/operational-s
 import { CashRegisterModule } from '../cash-register/cash-register.module';
 import { OrdersModule } from '../orders/orders.module';
 import { BankQrModule } from '../bank-qr/bank-qr.module';
+import { DeliveryNoticesModule } from '../delivery-notices/delivery-notices.module';
 import { OrderReplacementController } from './order-replacement.controller';
 import { OrderReplacementService } from './order-replacement.service';
 
 @Module({
-  imports: [CommonModule, OperationalSettingsModule, CashRegisterModule, OrdersModule, BankQrModule],
+  imports: [CommonModule, OperationalSettingsModule, CashRegisterModule, OrdersModule, BankQrModule, DeliveryNoticesModule],
   controllers: [OrderReplacementController],
   providers: [OrderReplacementService],
 })

@@ -37,7 +37,7 @@ describeIfDb('OrderReplacementService.switchToCash (integración)', () => {
     };
     const orders = { sendQrConfirmationAfterQuote: async () => undefined };
     const settings = { getRow: async () => ({ cash_enabled: true }) };
-    return new OrderReplacementService(db, {} as never, settings as never, {} as never, orders as never, qrPayments as never);
+    return new OrderReplacementService(db, {} as never, settings as never, {} as never, orders as never, qrPayments as never, {} as never);
   }
 
   async function seedQrOrder(): Promise<string> {

@@ -467,6 +467,10 @@ Los botones son solo texto/acción para que vos armes el teclado inline de
 Telegram — el backend no sabe nada de la UI de Telegram, solo te pasa
 label+action.
 
+`deleteMessageId` (opcional): id de un mensaje anterior del mismo chat que hay que borrar **después** de enviar el
+nuevo (se usa al reemplazar un pedido: el aviso del anterior no debe quedar en el grupo). Es best-effort: si Telegram
+no permite borrarlo, se responde `200` igual. Un gateway que ignore el campo envía el aviso sin borrar nada.
+
 ## 4. Errores
 
 Todos los errores de este backend tienen esta forma (nunca texto crudo de

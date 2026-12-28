@@ -9,6 +9,7 @@ import { OperationalSettingsService } from '../operational-settings/operational-
 import { CashRegisterService } from '../cash-register/cash-register.service';
 import { OrdersService } from '../orders/orders.service';
 import { QrPaymentsService } from '../bank-qr/qr-payments.service';
+import { DeliveryNoticesService } from '../delivery-notices/delivery-notices.service';
 import { assertPaymentMethodAllowed } from '../orders/order-channel';
 import { assertCustomerOrderRules } from '../orders/customer-order-rules';
 import {
@@ -96,6 +97,7 @@ export class OrderReplacementService {
     private readonly cashRegister: CashRegisterService,
     private readonly orders: OrdersService,
     private readonly qrPayments: QrPaymentsService,
+    private readonly deliveryNotices: DeliveryNoticesService,
   ) {}
 
   async resolveReplaceable(customerPhoneRaw: string, channel: OrderChannel): Promise<ReplaceableOrderResult> {
@@ -231,6 +233,12 @@ export class OrderReplacementService {
         .retireForReplacedOrder(replacedOrderId)
         .catch((error: Error) =>
           this.logger.warn(`No se pudo anular el QR del pedido reemplazado ${replacedOrderId}: ${error.message}`),
+        );
+      // Cambió el número: se avisa al grupo de reparto (y se borra el aviso del anterior, si lo hubo).
+      this.deliveryNotices
+        .notifyReplaced(replacedOrderId, outcome.body.orderId)
+        .catch((error: Error) =>
+          this.logger.warn(`Aviso de cambio de pedido falló para ${replacedOrderId}: ${error.message}`),
         );
       const order = await this.orders.findById(outcome.body.orderId);
       this.orders

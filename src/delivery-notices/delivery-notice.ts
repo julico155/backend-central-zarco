@@ -16,6 +16,7 @@ export interface DeliveryNoticeInput {
   latitude: number;
   longitude: number;
   distanceMeters: number | null;
+  replaced?: ReplacedOrder;
 }
 
 /** Conserva el orden de la primera aparición y suma productos de combos y líneas sueltas. */
@@ -43,8 +44,29 @@ export function shortOrderNumber(orderNumber: string): string {
   return match === null ? orderNumber : `ORD-${match[1]}`;
 }
 
+/** El pedido anterior de un reemplazo (cambió el número). */
+export interface ReplacedOrder {
+  orderNumber: string;
+  /** La plataforma todavía tiene su entrega: este backend no la puede cancelar. */
+  stillOnPlatform: boolean;
+}
+
+function platformWarning(replaced: ReplacedOrder): string[] {
+  return replaced.stillOnPlatform ? [`⚠️ Cancelar ${shortOrderNumber(replaced.orderNumber)} en la plataforma de reparto`] : [];
+}
+
+/** Solo cuando el pedido nuevo no va a salir ahora al grupo. Corto a propósito. */
+export function buildCancelledNotice(replaced: ReplacedOrder, newOrderNumber: string, nowPickup: boolean): string {
+  const change = `${shortOrderNumber(replaced.orderNumber)} anulado: cambió a ${shortOrderNumber(newOrderNumber)}`;
+  return [`${change}${nowPickup ? ' (para recoger)' : ''}. No entregar.`, ...platformWarning(replaced)].join('\n');
+}
+
 export function buildDeliveryNotice(input: DeliveryNoticeInput): string {
-  const lines: string[] = [shortOrderNumber(input.orderNumber), ''];
+  const lines: string[] = [shortOrderNumber(input.orderNumber)];
+  if (input.replaced) {
+    lines.push(`Reemplaza a ${shortOrderNumber(input.replaced.orderNumber)} (anulado)`, ...platformWarning(input.replaced));
+  }
+  lines.push('');
   const customerName = input.customerName?.trim() || 'sin nombre';
   lines.push(`Cliente: ${customerName}`);
   lines.push(`Teléfono: ${whatsappLink(input.customerPhone)}`);
