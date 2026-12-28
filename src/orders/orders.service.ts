@@ -67,6 +67,8 @@ export interface OrderPromotionResponse {
 
 export interface OrderResponse {
   id: string;
+  /** Solo presente (true) en pedidos cargados por soporte. */
+  loadedBySupport?: boolean;
   orderNumber: string;
   customerId: string | null;
   channel: string;
@@ -123,6 +125,8 @@ export function buildLateOrderTelegramAction(action: 'accept' | 'reject', id: st
 }
 
 export interface CheckoutCartInput {
+  /** Cargado por soporte: sus avisos de cobro salen por WhatsApp. */
+  loadedBySupport?: boolean;
   customerId: string | null;
   channel: OrderChannel;
   customerName: string;
@@ -145,6 +149,11 @@ const ORDER_STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   delivered: [],
   cancelled: [],
 };
+
+/** El agente crea los pedidos de soporte con la clave de idempotencia `support:<requestId>`. */
+export function isSupportOrder(apiClient: string, idempotencyKey: string): boolean {
+  return apiClient === 'whatsapp-gateway' && idempotencyKey.startsWith('support:');
+}
 
 /**
  * Corazón del sistema. Porta `create_order_web_v5` (saas_smarky,
@@ -291,7 +300,7 @@ export class OrdersService {
       endpoint: 'POST /orders',
       idempotencyKey,
       requestBody: dto,
-      execute: (trx) => this.executeCreateOrder(trx, dto),
+      execute: (trx) => this.executeCreateOrder(trx, dto, isSupportOrder(apiClient, idempotencyKey)),
     });
 
     // Fuera de la transacción a propósito: notifyOrderCreated hace una
@@ -343,6 +352,8 @@ export class OrdersService {
     // pedido" + "mandanos tu ubicación", ver docs/gateway-integration.md).
     // No mandamos order_received aparte: sería un segundo mensaje redundante.
     if (order.status === 'awaiting_location') {
+      // Soporte adjunta la ubicación enseguida: pedírsela al cliente sería un mensaje de más.
+      if (order.loadedBySupport) return;
       try {
         await this.sendLocationRequest(order.id, order.customerId, order.orderNumber);
       } catch (error) {
@@ -409,6 +420,7 @@ export class OrdersService {
               deliverySurchargeAmount: order.deliverySurchargeAmount,
               deliveryAmount: order.deliveryBaseAmount + order.deliverySurchargeAmount,
               totalAmount: order.totalAmount,
+              ...(order.loadedBySupport ? { supportOrder: true as const } : {}),
             },
           },
         });
@@ -531,8 +543,10 @@ export class OrdersService {
   private async executeCreateOrder(
     trx: Transaction<Database>,
     dto: CreateOrderDto,
+    loadedBySupport = false,
   ): Promise<{ status: number; body: OrderResponse }> {
     const order = await this.createOrderInTransaction(trx, {
+      loadedBySupport,
       customerId: dto.customerId ?? null,
       channel: dto.channel,
       customerName: dto.customerName,
@@ -863,6 +877,8 @@ export class OrdersService {
         customer_name: customerName,
         delivery_type: input.deliveryType,
         payment_method: input.paymentMethod,
+        // Solo se escribe en pedidos de soporte: los demás no dependen de la columna.
+        ...(input.loadedBySupport ? { loaded_by_support: true } : {}),
         notes,
         status: initialStatus,
         subtotal_amount: subtotal.toFixed(2),
@@ -1773,6 +1789,7 @@ function toOrderResponse(
     customer_name: string;
     delivery_type: string;
     payment_method: string;
+    loaded_by_support?: boolean;
     payment_status: string;
     notes: string | null;
     status: string;
@@ -1818,6 +1835,7 @@ function toOrderResponse(
     customerId: order.customer_id,
     channel: order.channel,
     customerName: order.customer_name,
+    ...(order.loaded_by_support ? { loadedBySupport: true } : {}),
     deliveryType: order.delivery_type,
     paymentMethod: order.payment_method,
     paymentStatus: order.payment_status,

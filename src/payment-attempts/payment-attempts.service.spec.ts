@@ -1,6 +1,7 @@
 import { PaymentAttemptsService } from './payment-attempts.service';
 
 type Scenario = {
+  loadedBySupport?: boolean;
   decision: 'accepted' | 'rejected';
   casWinner?: boolean;
   paymentMethod?: 'qr' | 'split';
@@ -27,6 +28,7 @@ function createService(scenario: Scenario) {
     split_cash_confirmed_at: scenario.splitCashConfirmed ? new Date() : null,
     delivery_type: scenario.deliveryType ?? 'delivery',
     order_number: 'ORD-260929-007',
+    ...(scenario.loadedBySupport ? { loaded_by_support: true } : {}),
   };
 
   const attemptsUpdate = {
@@ -50,8 +52,9 @@ function createService(scenario: Scenario) {
     ),
   });
 
-  const orderSelect = { select: jest.fn(), where: jest.fn(), executeTakeFirstOrThrow: jest.fn() };
+  const orderSelect = { select: jest.fn(), selectAll: jest.fn(), where: jest.fn(), executeTakeFirstOrThrow: jest.fn() };
   orderSelect.select.mockReturnValue(orderSelect);
+  orderSelect.selectAll.mockReturnValue(orderSelect);
   orderSelect.where.mockReturnValue(orderSelect);
   orderSelect.executeTakeFirstOrThrow.mockResolvedValue(currentOrder);
 
@@ -224,6 +227,21 @@ describe('PaymentAttemptsService payment_decision copy', () => {
           messageType: 'payment_rejected',
           context: { orderNumber: 'ORD-260929-007', deliveryType: 'delivery' },
         },
+      }),
+    );
+  });
+});
+
+describe('PaymentAttemptsService pedido cargado por soporte', () => {
+  it('marca la confirmación del pago para que el agente no la silencie', async () => {
+    const { service, notifications } = createService({ decision: 'accepted', loadedBySupport: true });
+
+    await service.decide('attempt-1', 'accepted');
+    await flushNotifications();
+
+    expect(notifications.notifyNow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: expect.objectContaining({ context: expect.objectContaining({ supportOrder: true }) }),
       }),
     );
   });

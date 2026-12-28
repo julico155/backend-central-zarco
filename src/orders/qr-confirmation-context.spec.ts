@@ -1,5 +1,5 @@
 import { buildQrConfirmationContext } from './qr-confirmation-context';
-import { OrderResponse } from './orders.service';
+import { isSupportOrder, OrderResponse } from './orders.service';
 
 function baseOrder(overrides: Partial<OrderResponse> = {}): OrderResponse {
   return {
@@ -159,5 +159,18 @@ describe('buildQrConfirmationContext', () => {
         ],
       },
     ]);
+  });
+});
+
+describe('pedido cargado por soporte', () => {
+  it('lo marca en el contexto del QR para que el agente no lo silencie', () => {
+    expect(buildQrConfirmationContext(baseOrder({ loadedBySupport: true })).supportOrder).toBe(true);
+    expect(buildQrConfirmationContext(baseOrder()).supportOrder).toBeUndefined();
+  });
+
+  it('se reconoce por la clave del agente, no por la de otro cliente', () => {
+    expect(isSupportOrder('whatsapp-gateway', 'support:abc')).toBe(true);
+    expect(isSupportOrder('whatsapp-gateway', 'menu-web-checkout:abc')).toBe(false);
+    expect(isSupportOrder('web', 'support:abc')).toBe(false);
   });
 });

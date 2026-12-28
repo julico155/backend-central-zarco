@@ -43,6 +43,8 @@ export type CustomerMessageIntent =
         totalAmount: number;
         /** Monto autoritativo cobrado por ESTE QR — siempre subtotalAmount, nunca incluye envío. */
         qrAmount: number;
+        /** Cargado por soporte: el agente no silencia el aviso. */
+        supportOrder?: true;
       };
     }
   | {
@@ -52,7 +54,7 @@ export type CustomerMessageIntent =
     }
   | {
       messageType: 'payment_confirmed';
-      context: { orderNumber: string; deliveryType: OrderDeliveryTypeContext; fullyPaid: boolean };
+      context: { orderNumber: string; deliveryType: OrderDeliveryTypeContext; fullyPaid: boolean; supportOrder?: true };
     }
   | { messageType: 'payment_rejected'; context: { orderNumber: string; deliveryType: OrderDeliveryTypeContext } }
   | {
@@ -66,6 +68,7 @@ export type CustomerMessageIntent =
         deliverySurchargeAmount: number;
         deliveryAmount: number;
         totalAmount: number;
+        supportOrder?: true;
       };
     }
   | { messageType: 'order_expired_unpaid'; context: { orderNumber: string } }

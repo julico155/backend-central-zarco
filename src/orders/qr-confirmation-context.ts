@@ -14,6 +14,7 @@ export interface QrConfirmationContext {
   deliveryAmount: number;
   totalAmount: number;
   qrAmount: number;
+  supportOrder?: true;
 }
 
 /**
@@ -34,6 +35,7 @@ export function buildQrConfirmationContext(order: OrderResponse): QrConfirmation
     deliveryAmount: order.deliveryBaseAmount + order.deliverySurchargeAmount,
     totalAmount: order.totalAmount,
     qrAmount: order.subtotalAmount,
+    ...(order.loadedBySupport ? { supportOrder: true as const } : {}),
   };
 }
 
